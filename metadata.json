@@ -1,0 +1,6 @@
+{
+  "name": "RuangZoom — Manajemen & Registrasi Rapat Zoom",
+  "description": "Aplikasi web registrasi rapat Zoom dinamis berbasis Google Sheets, auto-fill peserta via nomor WhatsApp, history join, dan auto-rename parameter uname Zoom Telkomsel.",
+  "requestFramePermissions": [],
+  "majorCapabilities": []
+}

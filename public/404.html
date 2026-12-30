@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="id">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Mengalihkan — RuangZoom</title>
+    <script>
+      (function () {
+        var l = window.location;
+        var search = l.search || '';
+        var hash = l.hash || '';
+        var segments = l.pathname.split('/').filter(Boolean);
+        // Untuk GitHub Pages project site (/repo-name/...) maupun domain kustom (/)
+        var base = segments.length > 0 && l.hostname.endsWith('.github.io') ? '/' + segments[0] + '/' : '/';
+        window.location.replace(l.origin + base + search + hash);
+      })();
+    </script>
+  </head>
+  <body></body>
+</html>

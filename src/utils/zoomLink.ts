@@ -1,0 +1,204 @@
+export interface ParsedOptionItem {
+  label: string;
+  zoomValue: string;
+  raw: string;
+}
+
+/**
+ * Mengurai format opsi pilihan yang mendukung alias nama Zoom:
+ * - "DPW Aceh" -> { label: "DPW Aceh", zoomValue: "DPW Aceh" }
+ * - "Sulawesi Selatan | SULSEL" -> { label: "Sulawesi Selatan", zoomValue: "SULSEL" }
+ * - "{Sulawesi Selatan} {SULSEL}" -> { label: "Sulawesi Selatan", zoomValue: "SULSEL" }
+ */
+export function parseOptionEntry(rawEntry: string): ParsedOptionItem {
+  const text = String(rawEntry || '').trim();
+  const braceMatch = text.match(/^\{(.+?)\}\s*\{(.+?)\}$/);
+  if (braceMatch) {
+    return {
+      label: braceMatch[1].trim(),
+      zoomValue: braceMatch[2].trim(),
+      raw: text,
+    };
+  }
+
+  const pipeIdx = text.indexOf('|');
+  if (pipeIdx !== -1) {
+    const left = text.slice(0, pipeIdx).trim();
+    const right = text.slice(pipeIdx + 1).trim();
+    if (left && right) {
+      return {
+        label: left,
+        zoomValue: right,
+        raw: text,
+      };
+    }
+  }
+
+  return {
+    label: text,
+    zoomValue: text,
+    raw: text,
+  };
+}
+
+/**
+ * Ekstrak otomatis Base URL, Meeting ID, dan Passcode (pwd) dari tautan Zoom lengkap
+ * seperti: https://telkomsel.zoom.us/j/93256699072?pwd=HQxlO6ku9T4vWgLpo8vMQrJH08UYLo.1#success
+ */
+export function extractZoomLinkParts(fullUrl: string): {
+  zoomBaseUrl: string;
+  meetingId: string;
+  pwd: string;
+} | null {
+  const trimmed = (fullUrl || '').trim();
+  if (!trimmed) return null;
+
+  try {
+    const parsed = new URL(trimmed);
+    const pwd = parsed.searchParams.get('pwd') || '';
+    const pathParts = parsed.pathname.split('/').filter(Boolean);
+    const jIdx = pathParts.indexOf('j');
+    const meetingId = jIdx !== -1 && pathParts[jIdx + 1] ? pathParts[jIdx + 1] : '';
+    const zoomBaseUrl = `${parsed.origin}${parsed.pathname}`;
+    return {
+      zoomBaseUrl,
+      meetingId,
+      pwd,
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Menyusun nama tampilan Zoom dari template agenda (mendukung {{field_key}} maupun {field_key}).
+ */
+export function renderDisplayName(
+  template: string,
+  answers: Record<string, string>,
+  waNumber: string
+): string {
+  const tpl = template?.trim() || '{{nama}}';
+
+  const rendered = tpl
+    .replace(/\{\{?\s*([a-zA-Z0-9_]+)\s*\}?\}/g, (_, key: string) => {
+      if (key === 'wa_number') return waNumber;
+      return (answers[key] || '').trim();
+    })
+    .replace(/\(\s*\)/g, '')
+    .replace(/\[\s*\]/g, '')
+    .replace(/\s+-\s+-/g, ' - ')
+    .replace(/^\s*[-_/|·]+\s*/, '')
+    .replace(/\s*[-_/|·]+\s*$/, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+
+  return rendered || answers.nama || waNumber;
+}
+
+/**
+ * Membangun URL Zoom format Telkomsel:
+ * https://telkomsel.zoom.us/j/93256699072?pwd=XXX&uname=DPW+Aceh+-+M+Hatta#success
+ */
+export function buildTelkomselZoomUrl(
+  zoomBaseUrl: string,
+  pwd: string,
+  displayName: string
+): string {
+  const trimmedBase = (zoomBaseUrl || '').trim();
+  if (!trimmedBase) return '';
+
+  const hashIdx = trimmedBase.indexOf('#');
+  const withoutHash = hashIdx === -1 ? trimmedBase : trimmedBase.slice(0, hashIdx);
+
+  const qIdx = withoutHash.indexOf('?');
+  const pathPart = qIdx === -1 ? withoutHash : withoutHash.slice(0, qIdx);
+  const existingQuery = qIdx === -1 ? '' : withoutHash.slice(qIdx + 1);
+
+  const params: Record<string, string> = {};
+  if (existingQuery) {
+    existingQuery.split('&').forEach((pair) => {
+      if (!pair) return;
+      const eqIdx = pair.indexOf('=');
+      if (eqIdx === -1) {
+        params[decodeURIComponent(pair)] = '';
+      } else {
+        const k = decodeURIComponent(pair.slice(0, eqIdx));
+        const v = decodeURIComponent(pair.slice(eqIdx + 1).replace(/\+/g, ' '));
+        params[k] = v;
+      }
+    });
+  }
+
+  if (pwd && pwd.trim() !== '') {
+    params.pwd = pwd.trim();
+  }
+  params.uname = displayName.trim();
+
+  const orderedKeys: string[] = [];
+  if (params.pwd !== undefined) orderedKeys.push('pwd');
+  if (params.uname !== undefined) orderedKeys.push('uname');
+  Object.keys(params).forEach((k) => {
+    if (!orderedKeys.includes(k)) orderedKeys.push(k);
+  });
+
+  const queryString = orderedKeys
+    .map((k) => {
+      const encodedVal = encodeURIComponent(params[k]).replace(/%20/g, '+');
+      return `${encodeURIComponent(k)}=${encodedVal}`;
+    })
+    .join('&');
+
+  return `${pathPart}${queryString ? `?${queryString}` : ''}#success`;
+}
+
+/**
+ * Format ISO timestamp ke tampilan waktu lokal Indonesia yang rapi.
+ */
+export function formatDateTimeID(isoString: string): string {
+  if (!isoString) return '—';
+  const date = new Date(isoString);
+  if (Number.isNaN(date.getTime())) return isoString;
+  return new Intl.DateTimeFormat('id-ID', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  }).format(date);
+}
+
+/**
+ * Export tabel ke CSV UTF-8 BOM (aman untuk Excel & nomor WA 628...).
+ */
+export function downloadCsvFile(
+  filename: string,
+  headers: string[],
+  rows: Array<Array<string | number>>
+): void {
+  const escapeCell = (val: string | number): string => {
+    const str = String(val ?? '');
+    if (/[",\n\r]/.test(str)) {
+      return `"${str.replace(/"/g, '""')}"`;
+    }
+    return str;
+  };
+
+  const csvLines = [
+    headers.map(escapeCell).join(','),
+    ...rows.map((r) => r.map(escapeCell).join(',')),
+  ];
+
+  const bom = '\uFEFF';
+  const blob = new Blob([bom + csvLines.join('\r\n')], {
+    type: 'text/csv;charset=utf-8;',
+  });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.setAttribute('download', filename);
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  URL.revokeObjectURL(url);
+}
