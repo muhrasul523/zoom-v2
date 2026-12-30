@@ -24,6 +24,7 @@ interface ParticipantsTabProps {
   events: ZoomEventSchema[];
   initialParticipants: ParticipantRecord[];
   onChanged: () => Promise<void>;
+  importTarget?: { eventId: string; nonce: number } | null;
 }
 
 const EMPTY_FORM = {
@@ -103,10 +104,13 @@ export const ParticipantsTab: React.FC<ParticipantsTabProps> = ({
   events,
   initialParticipants,
   onChanged,
+  importTarget,
 }) => {
   const [participants, setParticipants] = React.useState<ParticipantRecord[]>(initialParticipants);
   const [search, setSearch] = React.useState('');
-  const [activePanel, setActivePanel] = React.useState<'none' | 'manual' | 'import'>('none');
+  const [activePanel, setActivePanel] = React.useState<'none' | 'manual' | 'import'>(() =>
+    importTarget ? 'import' : 'none'
+  );
 
   // Form tambah / ubah satuan
   const [form, setForm] = React.useState(EMPTY_FORM);
@@ -119,7 +123,9 @@ export const ParticipantsTab: React.FC<ParticipantsTabProps> = ({
   );
 
   // Impor Excel (.xlsx) per agenda
-  const [importEventId, setImportEventId] = React.useState<string>(() => events[0]?.event_id || '');
+  const [importEventId, setImportEventId] = React.useState<string>(
+    () => importTarget?.eventId || events[0]?.event_id || ''
+  );
   const [importFileName, setImportFileName] = React.useState<string>('');
   const [importRows, setImportRows] = React.useState<ParsedImportRow[]>([]);
   const [readingFile, setReadingFile] = React.useState(false);
@@ -129,6 +135,17 @@ export const ParticipantsTab: React.FC<ParticipantsTabProps> = ({
   React.useEffect(() => {
     setParticipants(initialParticipants);
   }, [initialParticipants]);
+
+  React.useEffect(() => {
+    if (importTarget?.eventId) {
+      setImportEventId(importTarget.eventId);
+      setActivePanel('import');
+      setImportRows([]);
+      setImportFileName('');
+      setFeedback(null);
+      if (fileInputRef.current) fileInputRef.current.value = '';
+    }
+  }, [importTarget]);
 
   React.useEffect(() => {
     if (!importEventId && events.length > 0) {
@@ -594,6 +611,22 @@ export const ParticipantsTab: React.FC<ParticipantsTabProps> = ({
             >
               <X className="w-4 h-4" />
             </button>
+          </div>
+
+          {/* Panduan Singkat Pengisian */}
+          <div className="p-3.5 rounded-xl bg-sky-50/75 dark:bg-sky-950/35 border border-sky-200/70 dark:border-sky-900/60 text-xs text-slate-700 dark:text-slate-200 space-y-1.5">
+            <p className="font-bold text-sky-900 dark:text-sky-200">Panduan Singkat Impor Excel:</p>
+            <ol className="list-decimal list-inside space-y-1 text-[11px] leading-relaxed text-slate-600 dark:text-slate-300">
+              <li>
+                Pilih agenda di bawah lalu klik <strong>Unduh Format Excel (.xlsx)</strong>. Berkas otomatis berisi lembar <strong>Data Peserta</strong> (sesuai pertanyaan agenda) dan lembar <strong>Panduan Pengisian</strong> (berisi daftar pilihan yang tersedia).
+              </li>
+              <li>
+                Isi data peserta mulai baris ke-2 tanpa mengubah judul kolom pada baris ke-1. Nomor WhatsApp cukup angka saja (contoh: <span className="font-mono-tabular">081234567890</span> atau <span className="font-mono-tabular">6281234567890</span>).
+              </li>
+              <li>
+                Simpan berkas di Microsoft Excel, unggah di Langkah 2, periksa pratinjau, lalu klik <strong>Simpan Peserta</strong>. Jika nomor WA sudah ada, datanya otomatis diperbarui.
+              </li>
+            </ol>
           </div>
 
           {/* Langkah 1: Pilih Agenda & Unduh Format Excel (.xlsx) */}

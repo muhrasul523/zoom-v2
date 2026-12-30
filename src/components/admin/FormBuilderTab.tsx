@@ -5,6 +5,7 @@ import {
   Check,
   Copy,
   Edit3,
+  FileSpreadsheet,
   HelpCircle,
   LayoutGrid,
   Layers,
@@ -38,6 +39,7 @@ interface FormBuilderTabProps {
   events: ZoomEventSchema[];
   registrations: RegistrationRecord[];
   onRefreshAll: () => Promise<void>;
+  onOpenImportForEvent?: (eventId: string) => void;
 }
 
 /**
@@ -120,6 +122,7 @@ export const FormBuilderTab: React.FC<FormBuilderTabProps> = ({
   events,
   registrations,
   onRefreshAll,
+  onOpenImportForEvent,
 }) => {
   const [viewMode, setViewMode] = React.useState<'gallery' | 'list'>('gallery');
   const [editingEvent, setEditingEvent] = React.useState<ZoomEventSchema | null>(null);
@@ -1457,6 +1460,17 @@ export const FormBuilderTab: React.FC<FormBuilderTabProps> = ({
                     )}
                   </button>
 
+                  {onOpenImportForEvent && (
+                    <button
+                      type="button"
+                      onClick={() => onOpenImportForEvent(ev.event_id)}
+                      className="btn-liquid btn-liquid-subtle inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-emerald-700 dark:text-emerald-300 whitespace-nowrap"
+                    >
+                      <FileSpreadsheet className="w-3.5 h-3.5 shrink-0" />
+                      <span>Impor Excel</span>
+                    </button>
+                  )}
+
                   <button
                     type="button"
                     disabled={togglingId === ev.event_id}
@@ -1555,6 +1569,17 @@ export const FormBuilderTab: React.FC<FormBuilderTabProps> = ({
                       </>
                     )}
                   </button>
+
+                  {onOpenImportForEvent && (
+                    <button
+                      type="button"
+                      onClick={() => onOpenImportForEvent(ev.event_id)}
+                      className="btn-liquid btn-liquid-subtle inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-emerald-700 dark:text-emerald-300 whitespace-nowrap"
+                    >
+                      <FileSpreadsheet className="w-3.5 h-3.5 shrink-0" />
+                      <span>Impor Excel</span>
+                    </button>
+                  )}
 
                   <button
                     type="button"

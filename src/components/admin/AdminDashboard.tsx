@@ -52,6 +52,16 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 }) => {
   const [activeTab, setActiveTab] = React.useState<AdminTab>('builder');
   const [mobileSidebarOpen, setMobileSidebarOpen] = React.useState(false);
+  const [pendingImportTarget, setPendingImportTarget] = React.useState<{
+    eventId: string;
+    nonce: number;
+  } | null>(null);
+
+  const handleOpenImportForEvent = (eventId: string) => {
+    setPendingImportTarget({ eventId, nonce: Date.now() });
+    setActiveTab('participants');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
 
   const menuItems: Array<{
     id: AdminTab;
@@ -229,6 +239,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               events={events}
               registrations={registrations}
               onRefreshAll={onRefreshAll}
+              onOpenImportForEvent={handleOpenImportForEvent}
             />
           )}
           {activeTab === 'participants' && (
@@ -237,6 +248,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               events={events}
               initialParticipants={participants}
               onChanged={onRefreshAll}
+              importTarget={pendingImportTarget}
             />
           )}
           {activeTab === 'recap' && (
