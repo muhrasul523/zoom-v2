@@ -1,11 +1,12 @@
 import React from 'react';
 import {
+  ArrowLeft,
+  ArrowRight,
   Calendar,
   Check,
   Copy,
   ExternalLink,
   Info,
-  Loader2,
   RefreshCw,
   UserCheck,
   Video,
@@ -19,12 +20,14 @@ import type {
 import { zoomApi } from '../services/zoomApi';
 import { validateWhatsAppNumber } from '../utils/whatsapp';
 import {
+  buildTelkomselZoomUrl,
   formatDateTimeID,
   parseOptionEntry,
   renderDisplayName,
 } from '../utils/zoomLink';
 import { WhatsAppInput } from './WhatsAppInput';
 import { AutosearchSelect, type AutosearchOption } from './AutosearchSelect';
+import { DotsWaveLoader, SlidingPuzzleLoader } from './ui/LoadingEffects';
 
 interface PublicRegistrationViewProps {
   events: ZoomEventSchema[];
@@ -34,6 +37,8 @@ interface PublicRegistrationViewProps {
   orgName: string;
   warningMessage?: string | null;
 }
+
+type PublicStep = 'wa' | 'form' | 'done';
 
 export const PublicRegistrationView: React.FC<PublicRegistrationViewProps> = ({
   events,
@@ -48,30 +53,30 @@ export const PublicRegistrationView: React.FC<PublicRegistrationViewProps> = ({
     [events, selectedEventId]
   );
 
+  const [step, setStep] = React.useState<PublicStep>('wa');
   const [waNumber, setWaNumber] = React.useState('');
+  const [waError, setWaError] = React.useState<string | null>(null);
   const [answers, setAnswers] = React.useState<Record<string, string>>({});
   const [fieldErrors, setFieldErrors] = React.useState<Record<string, string>>({});
   const [formError, setFormError] = React.useState<string | null>(null);
+  const [checkingStep, setCheckingStep] = React.useState(false);
 
-  const [lookupLoading, setLookupLoading] = React.useState(false);
   const [lookupResult, setLookupResult] = React.useState<LookupParticipantResult | null>(null);
-  const lastLookedUpKeyRef = React.useRef<string>('');
-
-  const [submitting, setSubmitting] = React.useState(false);
   const [submitResult, setSubmitResult] = React.useState<SubmitRegistrationResult | null>(null);
   const [copiedKey, setCopiedKey] = React.useState<'link' | 'name' | null>(null);
+  const userEditedFieldsRef = React.useRef<Set<string>>(new Set());
 
-  // Reset form when switching event
   React.useEffect(() => {
+    setStep('wa');
     setAnswers({});
     setFieldErrors({});
     setFormError(null);
+    setWaError(null);
     setSubmitResult(null);
     setLookupResult(null);
-    lastLookedUpKeyRef.current = '';
+    userEditedFieldsRef.current.clear();
   }, [activeEvent?.event_id]);
 
-  // Ambil daftar opsi (beserta parsing alias Label | NilaiZoom) berdasarkan field & parent value
   const getOptionsForField = React.useCallback(
     (
       field: FormFieldSchema,
@@ -84,7 +89,6 @@ export const PublicRegistrationView: React.FC<PublicRegistrationViewProps> = ({
         const parentVal = (currentAnswers[field.parent_field_key] || '').trim();
         if (!parentVal) return [];
         const depByParent = activeEvent.dependent_options?.[field.field_key] || {};
-        // Pencocokan case-insensitive untuk parent_value
         const exactKey = Object.keys(depByParent).find(
           (k) => k.toLowerCase() === parentVal.toLowerCase()
         );
@@ -105,58 +109,51 @@ export const PublicRegistrationView: React.FC<PublicRegistrationViewProps> = ({
     [activeEvent]
   );
 
-  // Auto-fill cerdas: isi parent fields dulu, baru dependent child fields
   const applyLookupPrefill = React.useCallback(
-    (res: LookupParticipantResult) => {
+    (res: LookupParticipantResult, respectUserEdits = false) => {
       if (!activeEvent || !res.found) return;
       const prefill = res.answers || {};
 
       setAnswers((prev) => {
         const next: Record<string, string> = { ...prev };
 
-        // Pass 1: Root / non-dependent fields
-        const rootFields = activeEvent.fields.filter((f) => !f.parent_field_key);
-        rootFields.forEach((field) => {
+        // Proses berurutan dari atas ke bawah agar pilihan bertingkat banyak level
+        // (misal 4 tingkat: Provinsi -> Kabupaten -> Kecamatan -> Desa) terisi berantai
+        activeEvent.fields.forEach((field) => {
+          if (respectUserEdits && userEditedFieldsRef.current.has(field.field_key)) return;
+
           const matchedVal =
             prefill[field.field_key] ||
             (field.field_key === 'nama' ? prefill.nama_lengkap || prefill.full_name : '') ||
+            (field.field_key === 'wilayah_daerah' ? prefill.wilayah || prefill.daerah : '') ||
             '';
           if (!matchedVal) return;
 
           if (field.field_type === 'text' || field.field_type === 'number') {
-            next[field.field_key] = matchedVal;
-          } else {
-            const allowed = getOptionsForField(field, next);
-            if (allowed.length === 0) {
-              next[field.field_key] = matchedVal;
-            } else {
-              const found = allowed.find(
-                (o) =>
-                  o.label.toLowerCase() === matchedVal.toLowerCase() ||
-                  o.zoomValue.toLowerCase() === matchedVal.toLowerCase()
-              );
-              if (found) next[field.field_key] = found.value;
-            }
-          }
-        });
-
-        // Pass 2: Dependent fields (parent sudah terisi sehingga cascading filter cocok)
-        const childFields = activeEvent.fields.filter((f) => Boolean(f.parent_field_key));
-        childFields.forEach((field) => {
-          const candidate =
-            prefill[field.field_key] ||
-            (field.field_key === 'wilayah_daerah' ? prefill.wilayah || prefill.daerah : '') ||
-            '';
-          if (!candidate) return;
-          const allowed = getOptionsForField(field, next);
-          if (allowed.length === 0) {
-            next[field.field_key] = candidate;
+            next[field.field_key] =
+              field.field_type === 'text' && field.auto_uppercase
+                ? matchedVal.toUpperCase()
+                : matchedVal;
             return;
           }
+
+          // Jika pertanyaan bertingkat tetapi induknya belum terisi, lewati agar tidak janggal
+          if (field.parent_field_key && !(next[field.parent_field_key] || '').trim()) {
+            return;
+          }
+
+          const allowed = getOptionsForField(field, next);
+          if (allowed.length === 0) {
+            if (!field.parent_field_key) {
+              next[field.field_key] = matchedVal;
+            }
+            return;
+          }
+
           const exact = allowed.find(
             (opt) =>
-              opt.label.toLowerCase() === candidate.toLowerCase() ||
-              opt.zoomValue.toLowerCase() === candidate.toLowerCase()
+              opt.label.toLowerCase() === matchedVal.toLowerCase() ||
+              opt.zoomValue.toLowerCase() === matchedVal.toLowerCase()
           );
           if (exact) {
             next[field.field_key] = exact.value;
@@ -170,101 +167,171 @@ export const PublicRegistrationView: React.FC<PublicRegistrationViewProps> = ({
     [activeEvent, getOptionsForField]
   );
 
-  const runParticipantLookup = React.useCallback(
-    async (wa: string, force = false) => {
-      if (!activeEvent) return;
-      const check = validateWhatsAppNumber(wa);
-      if (!check.valid) return;
-
-      const cacheKey = `${activeEvent.event_id}::${wa}`;
-      if (!force && lastLookedUpKeyRef.current === cacheKey) return;
-      lastLookedUpKeyRef.current = cacheKey;
-
-      setLookupLoading(true);
-      try {
-        const res = await zoomApi.lookupParticipant(wa, activeEvent.event_id);
-        setLookupResult(res);
-        if (res.found) {
-          applyLookupPrefill(res);
-        }
-      } catch {
-        // Biarkan peserta tetap bisa mengisi manual jika lookup gagal
-      } finally {
-        setLookupLoading(false);
-      }
-    },
-    [activeEvent, applyLookupPrefill]
-  );
-
-  // Debounced lookup saat nomor WA valid selesai diketik
+  // Cari data peserta diam-diam di latar belakang begitu nomor WA lengkap diketik
   React.useEffect(() => {
+    if (!activeEvent || step !== 'wa') return;
     const check = validateWhatsAppNumber(waNumber);
-    if (!check.valid || !activeEvent) {
-      if (lookupResult) setLookupResult(null);
+    if (!check.valid) return;
+
+    const timer = window.setTimeout(() => {
+      zoomApi.prefetchLookupParticipant(waNumber, activeEvent.event_id);
+    }, 220);
+
+    return () => window.clearTimeout(timer);
+  }, [waNumber, activeEvent?.event_id, step]);
+
+  const handleCheckWhatsApp = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeEvent) return;
+
+    const check = validateWhatsAppNumber(waNumber);
+    if (!check.valid) {
+      setWaError(check.error || 'Periksa kembali nomor WhatsApp Anda.');
       return;
     }
 
-    const timer = window.setTimeout(() => {
-      void runParticipantLookup(waNumber);
-    }, 450);
+    setWaError(null);
+    setAnswers({});
+    setFieldErrors({});
+    setFormError(null);
+    userEditedFieldsRef.current.clear();
 
-    return () => window.clearTimeout(timer);
-  }, [waNumber, activeEvent?.event_id, runParticipantLookup]);
+    const instant = zoomApi.getInstantLookupResult(waNumber, activeEvent.event_id);
+    if (instant) {
+      setLookupResult(instant);
+      if (instant.found) {
+        applyLookupPrefill(instant, false);
+      }
+      setStep('form');
+      return;
+    }
 
-  const handleFieldChange = (fieldKey: string, value: string) => {
+    setCheckingStep(true);
+    const currentWa = waNumber;
+    const currentEventId = activeEvent.event_id;
+    let settledEarly = false;
+
+    const lookupPromise = zoomApi.lookupParticipant(currentWa, currentEventId);
+
+    const timeoutPromise = new Promise<null>((resolve) => {
+      window.setTimeout(() => {
+        settledEarly = true;
+        resolve(null);
+      }, 1400);
+    });
+
+    try {
+      const raceResult = await Promise.race([lookupPromise, timeoutPromise]);
+      if (raceResult) {
+        setLookupResult(raceResult);
+        if (raceResult.found) {
+          applyLookupPrefill(raceResult, false);
+        }
+        setStep('form');
+      } else {
+        setLookupResult(null);
+        setStep('form');
+        lookupPromise
+          .then((lateRes) => {
+            if (!settledEarly) return;
+            setLookupResult(lateRes);
+            if (lateRes.found) {
+              applyLookupPrefill(lateRes, true);
+            }
+          })
+          .catch(() => {
+            // abaikan
+          });
+      }
+    } catch {
+      setLookupResult(null);
+      setStep('form');
+    } finally {
+      setCheckingStep(false);
+    }
+  };
+
+  const handleFieldChange = (field: FormFieldSchema, rawValue: string) => {
     if (!activeEvent) return;
-    setAnswers((prev) => {
-      const next: Record<string, string> = { ...prev, [fieldKey]: value };
+    const value =
+      field.field_type === 'text' && field.auto_uppercase ? rawValue.toUpperCase() : rawValue;
 
-      // Reset dependent child fields jika nilai parent berubah & pilihan lama tidak cocok lagi
-      activeEvent.fields.forEach((f) => {
-        if (f.parent_field_key === fieldKey) {
-          const validOptions = getOptionsForField(f, next);
+    userEditedFieldsRef.current.add(field.field_key);
+
+    setAnswers((prev) => {
+      const next: Record<string, string> = { ...prev, [field.field_key]: value };
+
+      // Bersihkan seluruh pertanyaan turunan secara berantai (2, 3, 4 tingkat atau lebih)
+      // Contoh: mengganti Provinsi otomatis mengosongkan Kabupaten, Kecamatan, hingga Desa
+      let changed = true;
+      let guard = 0;
+      while (changed && guard < activeEvent.fields.length + 2) {
+        changed = false;
+        guard += 1;
+        activeEvent.fields.forEach((f) => {
+          if (!f.parent_field_key) return;
           const currentChild = next[f.field_key] || '';
+          if (!currentChild) return;
+          const validOptions = getOptionsForField(f, next);
           const stillValid = validOptions.some((o) => o.value === currentChild);
           if (!stillValid) {
             next[f.field_key] = '';
+            changed = true;
           }
-        }
-      });
+        });
+      }
 
       return next;
     });
 
     setFieldErrors((prev) => {
-      if (!prev[fieldKey]) return prev;
+      if (!prev[field.field_key]) return prev;
       const copy = { ...prev };
-      delete copy[fieldKey];
+      delete copy[field.field_key];
       return copy;
     });
   };
 
-  // Pratinjau nama tampilan Zoom (otomatis menerapkan alias Zoom jika ada)
+  const resolveDisplayAndAnswers = React.useCallback(() => {
+    if (!activeEvent) {
+      return { cleanAnswers: {}, displayName: '' };
+    }
+
+    const cleanAnswers: Record<string, string> = {};
+    const zoomValueAnswers: Record<string, string> = {};
+
+    activeEvent.fields.forEach((field) => {
+      let val = (answers[field.field_key] || '').trim();
+      if (field.field_type === 'text' && field.auto_uppercase && val) {
+        val = val.toUpperCase();
+      }
+      cleanAnswers[field.field_key] = val;
+
+      if (!val) {
+        zoomValueAnswers[field.field_key] = '';
+        return;
+      }
+      if (field.field_type === 'text' || field.field_type === 'number') {
+        zoomValueAnswers[field.field_key] = val;
+      } else {
+        const opts = getOptionsForField(field, answers);
+        const match = opts.find((o) => o.value === val);
+        zoomValueAnswers[field.field_key] = match ? match.zoomValue : val;
+      }
+    });
+
+    const displayName = renderDisplayName(activeEvent.rename_template, zoomValueAnswers, waNumber);
+    return { cleanAnswers, displayName };
+  }, [activeEvent, answers, waNumber, getOptionsForField]);
+
   const liveDisplayNamePreview = React.useMemo(() => {
     if (!activeEvent) return '';
     const hasAnyAnswer = Object.values(answers).some((v) => v.trim().length > 0);
     if (!hasAnyAnswer) return '';
+    return resolveDisplayAndAnswers().displayName;
+  }, [activeEvent, answers, resolveDisplayAndAnswers]);
 
-    const resolvedAnswers: Record<string, string> = {};
-    activeEvent.fields.forEach((field) => {
-      const rawVal = (answers[field.field_key] || '').trim();
-      if (!rawVal) {
-        resolvedAnswers[field.field_key] = '';
-        return;
-      }
-      if (field.field_type === 'text' || field.field_type === 'number') {
-        resolvedAnswers[field.field_key] = rawVal;
-      } else {
-        const opts = getOptionsForField(field, answers);
-        const match = opts.find((o) => o.value === rawVal);
-        resolvedAnswers[field.field_key] = match ? match.zoomValue : rawVal;
-      }
-    });
-
-    return renderDisplayName(activeEvent.rename_template, resolvedAnswers, waNumber);
-  }, [activeEvent, answers, waNumber, getOptionsForField]);
-
-  const handleSubmit = async (e: React.FormEvent) => {
+  const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeEvent) return;
 
@@ -273,35 +340,95 @@ export const PublicRegistrationView: React.FC<PublicRegistrationViewProps> = ({
 
     const waCheck = validateWhatsAppNumber(waNumber);
     if (!waCheck.valid) {
-      nextErrors.wa_number = waCheck.error || 'Nomor WhatsApp tidak valid.';
+      setStep('wa');
+      setWaError(waCheck.error || 'Periksa kembali nomor WhatsApp Anda.');
+      return;
     }
 
     activeEvent.fields.forEach((field) => {
       const val = (answers[field.field_key] || '').trim();
-      if (field.required && !val) {
-        nextErrors[field.field_key] = `${field.label} wajib diisi.`;
+      if (!field.required || val) return;
+
+      // Jika pertanyaan bertingkat dan induknya sudah dipilih namun memang tidak punya daftar pilihan
+      // (misalnya kategori tertentu tidak butuh sub-pilihan), jangan mengunci peserta.
+      if (field.parent_field_key) {
+        const parentVal = (answers[field.parent_field_key] || '').trim();
+        const opts = getOptionsForField(field, answers);
+        if (parentVal && opts.length === 0) {
+          return;
+        }
       }
+
+      nextErrors[field.field_key] = `${field.label} wajib diisi.`;
     });
 
     if (Object.keys(nextErrors).length > 0) {
       setFieldErrors(nextErrors);
-      setFormError('Mohon lengkapi seluruh kolom yang wajib diisi dengan benar.');
+      setFormError('Mohon lengkapi semua kolom yang bertanda wajib (*).');
       return;
     }
 
-    setSubmitting(true);
-    try {
-      const result = await zoomApi.submitRegistration({
-        event_id: activeEvent.event_id,
-        wa_number: waNumber,
-        answers,
-      });
-      setSubmitResult(result);
-    } catch (err) {
-      setFormError(err instanceof Error ? err.message : 'Gagal memproses registrasi.');
-    } finally {
-      setSubmitting(false);
-    }
+    const { cleanAnswers, displayName } = resolveDisplayAndAnswers();
+    const zoomUrl = buildTelkomselZoomUrl(
+      activeEvent.zoom_base_url,
+      activeEvent.zoom_pwd,
+      displayName
+    );
+    const nowIso = new Date().toISOString();
+    const estimatedJoinType = lookupResult?.already_registered_in_event
+      ? 'REJOIN_UPDATE'
+      : 'JOIN_FIRST';
+    const estimatedCount = lookupResult?.already_registered_in_event
+      ? (lookupResult.join_count || 1) + 1
+      : 1;
+
+    setSubmitResult({
+      ok: true,
+      registration_id: `REG-LOCAL-${Date.now()}`,
+      history_id: `HIS-LOCAL-${Date.now()}`,
+      event_id: activeEvent.event_id,
+      event_title: activeEvent.title,
+      wa_number: waNumber,
+      display_name: displayName,
+      zoom_url: zoomUrl,
+      join_type: estimatedJoinType,
+      join_count: estimatedCount,
+      joined_at: nowIso,
+      answers: cleanAnswers,
+    });
+    setStep('done');
+
+    const payload = {
+      event_id: activeEvent.event_id,
+      wa_number: waNumber,
+      answers: cleanAnswers,
+    };
+
+    const sendQuietly = (attempt = 1) => {
+      zoomApi
+        .submitRegistration(payload)
+        .then((saved) => {
+          setSubmitResult((prev) =>
+            prev && prev.wa_number === saved.wa_number && prev.event_id === saved.event_id
+              ? {
+                  ...prev,
+                  registration_id: saved.registration_id,
+                  history_id: saved.history_id,
+                  join_type: saved.join_type,
+                  join_count: saved.join_count,
+                  joined_at: saved.joined_at,
+                }
+              : prev
+          );
+        })
+        .catch(() => {
+          if (attempt < 2) {
+            window.setTimeout(() => sendQuietly(attempt + 1), 2200);
+          }
+        });
+    };
+
+    sendQuietly(1);
   };
 
   const handleCopy = async (text: string, type: 'link' | 'name') => {
@@ -323,15 +450,15 @@ export const PublicRegistrationView: React.FC<PublicRegistrationViewProps> = ({
     }
   };
 
-  if (loadingEvents) {
+  // Tampilan Mobile Rata Tengah
+  if (loadingEvents && events.length === 0) {
     return (
-      <div className="max-w-2xl mx-auto py-16 px-4">
-        <div className="glass-surface rounded-2xl p-8 space-y-5 animate-pulse">
-          <div className="h-4 w-44 bg-slate-200 dark:bg-slate-800 rounded" />
-          <div className="h-8 w-3/4 bg-slate-200 dark:bg-slate-800 rounded" />
-          <div className="h-4 w-full bg-slate-200 dark:bg-slate-800 rounded" />
-          <div className="h-12 w-full bg-slate-200 dark:bg-slate-800 rounded-xl mt-6" />
-          <div className="h-11 w-full bg-slate-200 dark:bg-slate-800 rounded-xl" />
+      <div className="max-w-[460px] mx-auto py-16 px-4">
+        <div className="glass-surface rounded-2xl p-8 text-center flex flex-col items-center gap-4">
+          <SlidingPuzzleLoader size="md" />
+          <p className="text-sm font-medium text-slate-600 dark:text-slate-300">
+            Menyiapkan halaman pertemuan...
+          </p>
         </div>
       </div>
     );
@@ -339,48 +466,34 @@ export const PublicRegistrationView: React.FC<PublicRegistrationViewProps> = ({
 
   if (!activeEvent) {
     return (
-      <div className="max-w-2xl mx-auto py-16 px-4">
-        <div className="glass-surface rounded-2xl p-10 text-center space-y-3">
+      <div className="max-w-[460px] mx-auto py-14 px-4">
+        <div className="glass-surface rounded-2xl p-8 text-center space-y-3">
           <Video className="w-8 h-8 text-slate-400 mx-auto" />
-          <h2 className="text-lg font-semibold text-slate-900 dark:text-slate-100">
-            Belum Ada Agenda Rapat Aktif
+          <h2 className="text-lg font-bold text-slate-900 dark:text-slate-100">
+            Belum Ada Agenda Pertemuan Aktif
           </h2>
-          <p className="text-sm text-slate-600 dark:text-slate-400 max-w-md mx-auto">
-            Saat ini belum tersedia agenda Zoom yang dibuka untuk registrasi. Hubungi panitia atau buka panel admin untuk membuat agenda baru.
+          <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
+            Saat ini belum ada jadwal pertemuan Zoom yang dibuka untuk pendaftaran. Silakan hubungi panitia untuk informasi lebih lanjut.
           </p>
         </div>
       </div>
     );
   }
 
-  const lookupStatusNote = (() => {
-    if (lookupLoading) return 'Mencari data peserta berdasarkan nomor WhatsApp...';
-    if (!lookupResult) return null;
-    if (lookupResult.found && lookupResult.source === 'event_registration') {
-      const count = lookupResult.join_count || 1;
-      return `Data ditemukan dari registrasi Anda sebelumnya (${count}x gabung). Periksa kembali atau perbarui jika perlu.`;
-    }
-    if (lookupResult.found && lookupResult.source === 'recent_registration') {
-      return 'Data ditemukan dari riwayat agenda sebelumnya dan telah diisi otomatis.';
-    }
-    if (lookupResult.found && lookupResult.source === 'participant_master') {
-      return 'Data peserta terdaftar ditemukan dan telah diisi otomatis.';
-    }
-    return 'Nomor belum tercatat sebelumnya — silakan lengkapi formulir di bawah ini.';
-  })();
+  const stepIndex = step === 'wa' ? 1 : step === 'form' ? 2 : 3;
 
   return (
-    <div className="max-w-3xl mx-auto px-4 sm:px-6 py-8 sm:py-12 space-y-6">
+    <div className="max-w-[460px] mx-auto px-4 py-6 sm:py-9 space-y-5">
       {warningMessage && (
         <div className="p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900/60 text-xs font-medium text-amber-800 dark:text-amber-300">
           {warningMessage}
         </div>
       )}
 
-      {/* Agenda Selector & Header Summary */}
-      <section className="space-y-4">
-        <div className="space-y-1.5 min-w-0">
-          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs font-medium text-slate-500 dark:text-slate-400">
+      {/* Ringkasan Agenda (Rata Tengah Mobile) */}
+      <section className="space-y-3.5 text-center">
+        <div className="space-y-1.5">
+          <div className="flex flex-wrap items-center justify-center gap-x-2 gap-y-1 text-xs font-medium text-slate-500 dark:text-slate-400">
             {orgName && <span>{orgName}</span>}
             {orgName && activeEvent.schedule_text && <span aria-hidden="true">·</span>}
             {activeEvent.schedule_text && (
@@ -390,29 +503,29 @@ export const PublicRegistrationView: React.FC<PublicRegistrationViewProps> = ({
               </span>
             )}
           </div>
-          <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-slate-50">
+          <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-50 leading-snug">
             {activeEvent.title}
           </h1>
           {activeEvent.description && (
-            <p className="text-sm sm:text-base text-slate-600 dark:text-slate-300 leading-relaxed max-w-2xl">
+            <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
               {activeEvent.description}
             </p>
           )}
         </div>
 
         {events.length > 1 && (
-          <div className="flex flex-col sm:flex-row sm:items-center gap-2 pt-1">
+          <div className="space-y-1.5 text-left pt-1">
             <label
               htmlFor="event-selector"
-              className="text-xs font-semibold text-slate-600 dark:text-slate-300 whitespace-nowrap"
+              className="block text-xs font-semibold text-slate-600 dark:text-slate-300"
             >
-              Pilih Agenda Rapat:
+              Pilih Agenda Pertemuan:
             </label>
             <select
               id="event-selector"
               value={activeEvent.event_id}
               onChange={(e) => onSelectEvent(e.target.value)}
-              className="glass-input h-10 px-3.5 rounded-xl text-sm font-medium text-slate-900 dark:text-slate-100 sm:max-w-md w-full"
+              className="glass-input h-10 px-3.5 rounded-xl text-sm font-medium text-slate-900 dark:text-slate-100 w-full"
             >
               {events.map((ev) => (
                 <option key={ev.event_id} value={ev.event_id} className="bg-white dark:bg-slate-900">
@@ -422,150 +535,141 @@ export const PublicRegistrationView: React.FC<PublicRegistrationViewProps> = ({
             </select>
           </div>
         )}
+
+        {/* Penunjuk Langkah Singkat */}
+        <ol className="flex items-center justify-center gap-2 text-xs font-semibold pt-1">
+          <li
+            className={`whitespace-nowrap ${
+              stepIndex === 1
+                ? 'text-sky-700 dark:text-sky-400'
+                : 'text-slate-400 dark:text-slate-500'
+            }`}
+          >
+            1. Cek WA
+          </li>
+          <li aria-hidden="true" className="text-slate-300 dark:text-slate-600">
+            /
+          </li>
+          <li
+            className={`whitespace-nowrap ${
+              stepIndex === 2
+                ? 'text-sky-700 dark:text-sky-400'
+                : 'text-slate-400 dark:text-slate-500'
+            }`}
+          >
+            2. Lengkapi Data
+          </li>
+          <li aria-hidden="true" className="text-slate-300 dark:text-slate-600">
+            /
+          </li>
+          <li
+            className={`whitespace-nowrap ${
+              stepIndex === 3
+                ? 'text-emerald-700 dark:text-emerald-400'
+                : 'text-slate-400 dark:text-slate-500'
+            }`}
+          >
+            3. Masuk Zoom
+          </li>
+        </ol>
       </section>
 
-      {/* Registration Result OR Dynamic Form */}
-      {submitResult ? (
-        <section className="glass-surface rounded-2xl p-6 sm:p-8 space-y-6">
-          <div className="space-y-1.5 border-b border-slate-200/80 dark:border-slate-800 pb-5">
-            <div className="flex items-center gap-2 text-emerald-700 dark:text-emerald-400 text-sm font-semibold">
-              <UserCheck className="w-4 h-4 shrink-0" />
-              <span>
-                {submitResult.join_type === 'REJOIN_UPDATE'
-                  ? 'Data Diperbarui — Siap Gabung Ulang'
-                  : 'Registrasi Berhasil Tercatat'}
-              </span>
-            </div>
-            <h2 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-slate-50">
-              Akses Ruang Zoom Siap Digunakan
+      {/* LANGKAH 1: MASUKKAN NOMOR WHATSAPP TERLEBIH DAHULU */}
+      {step === 'wa' && (
+        <form
+          onSubmit={handleCheckWhatsApp}
+          noValidate
+          className="glass-surface rounded-2xl p-5 sm:p-6 space-y-5"
+        >
+          <div className="space-y-1">
+            <h2 className="text-base font-bold text-slate-900 dark:text-slate-50">
+              Masukkan Nomor WhatsApp Anda
             </h2>
-            <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
-              WA {submitResult.wa_number} · Kunjungan ke-{submitResult.join_count} ·{' '}
-              {formatDateTimeID(submitResult.joined_at)}
+            <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+              Jika nomor Anda sudah terdaftar, seluruh isian formulir akan terisi otomatis.
             </p>
           </div>
 
-          <div className="space-y-4">
-            <div className="space-y-1.5">
-              <p className="text-xs font-semibold text-slate-500 dark:text-slate-400">
-                Format Nama Tampilan Zoom Anda
+          <WhatsAppInput
+            id="public-wa-number"
+            label="Nomor WhatsApp Aktif"
+            value={waNumber}
+            onChange={(val) => {
+              setWaNumber(val);
+              if (waError) setWaError(null);
+            }}
+            externalError={waError}
+          />
+
+          <button
+            type="submit"
+            disabled={checkingStep}
+            className="btn-liquid btn-liquid-primary w-full h-12 inline-flex items-center justify-center gap-2.5 px-6 text-sm font-semibold disabled:opacity-80 whitespace-nowrap"
+          >
+            {checkingStep ? (
+              <>
+                <DotsWaveLoader />
+                <span>Membuka Formulir</span>
+              </>
+            ) : (
+              <>
+                <span>Lanjutkan</span>
+                <ArrowRight className="w-4 h-4 shrink-0" />
+              </>
+            )}
+          </button>
+        </form>
+      )}
+
+      {/* LANGKAH 2: ISI / PERIKSA DATA PESERTA */}
+      {step === 'form' && (
+        <form
+          onSubmit={handleSubmit}
+          noValidate
+          className="glass-surface rounded-2xl p-5 sm:p-6 space-y-5"
+        >
+          <div className="flex items-center justify-between gap-3 pb-4 border-b border-slate-200/80 dark:border-slate-800">
+            <div className="min-w-0">
+              <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                Nomor WhatsApp Anda
               </p>
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-4 rounded-xl bg-slate-100/80 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700/70">
-                <p className="text-base sm:text-lg font-semibold text-slate-900 dark:text-slate-100 break-words">
-                  {submitResult.display_name}
-                </p>
-                <button
-                  type="button"
-                  onClick={() => void handleCopy(submitResult.display_name, 'name')}
-                  className="inline-flex items-center justify-center gap-2 px-3.5 py-2 rounded-lg text-xs font-semibold border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
-                >
-                  {copiedKey === 'name' ? (
-                    <>
-                      <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
-                      <span>Nama Disalin</span>
-                    </>
-                  ) : (
-                    <>
-                      <Copy className="w-3.5 h-3.5 shrink-0" />
-                      <span>Salin Nama</span>
-                    </>
-                  )}
-                </button>
-              </div>
-            </div>
-
-            <div className="space-y-1.5">
-              <p className="text-xs font-semibold text-slate-500 dark:text-slate-400">
-                Tautan Zoom Telkomsel (Auto-Rename uname)
-              </p>
-              <div className="p-3.5 rounded-xl bg-slate-100/80 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700/70">
-                <p className="text-xs font-mono-tabular text-slate-700 dark:text-slate-300 break-all leading-relaxed">
-                  {submitResult.zoom_url}
-                </p>
-              </div>
-            </div>
-
-            {/* Primary CTA + Secondary Actions */}
-            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3 pt-2">
-              <a
-                href={submitResult.zoom_url}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="flex-1 inline-flex items-center justify-center gap-2.5 px-6 py-3.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-sm font-semibold shadow-sm transition-colors whitespace-nowrap"
-              >
-                <Video className="w-4 h-4 shrink-0" />
-                <span>Buka Zoom Sekarang</span>
-                <ExternalLink className="w-4 h-4 shrink-0 opacity-85" />
-              </a>
-
-              <button
-                type="button"
-                onClick={() => void handleCopy(submitResult.zoom_url, 'link')}
-                className="inline-flex items-center justify-center gap-2 px-5 py-3.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white/80 dark:bg-slate-900/80 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-100 text-sm font-semibold transition-colors whitespace-nowrap shrink-0"
-              >
-                {copiedKey === 'link' ? (
-                  <>
-                    <Check className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
-                    <span>Link Disalin</span>
-                  </>
-                ) : (
-                  <>
-                    <Copy className="w-4 h-4 shrink-0" />
-                    <span>Salin Link</span>
-                  </>
-                )}
-              </button>
-            </div>
-
-            {/* Concise Zoom client uname notice */}
-            <div className="flex items-start gap-2.5 p-3.5 rounded-xl bg-slate-50/90 dark:bg-slate-800/40 border border-slate-200/80 dark:border-slate-700/60 text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
-              <Info className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0 mt-0.5" />
-              <p>
-                Catatan: Sebagian aplikasi klien Zoom (terutama versi ponsel atau perangkat yang sudah login akun Zoom) dapat mengabaikan parameter nama otomatis (<span className="font-mono-tabular">uname</span>). Jika nama belum berubah otomatis saat masuk, klik <strong>Salin Nama</strong> di atas lalu tempel di menu Rename Zoom.
+              <p className="text-sm font-bold font-mono-tabular text-slate-900 dark:text-slate-100">
+                {waNumber}
               </p>
             </div>
-
-            <div className="pt-2 flex justify-end">
-              <button
-                type="button"
-                onClick={() => setSubmitResult(null)}
-                className="inline-flex items-center gap-2 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:text-sky-700 dark:hover:text-sky-400 transition-colors"
-              >
-                <RefreshCw className="w-3.5 h-3.5 shrink-0" />
-                <span>Ubah Data atau Gabung Ulang</span>
-              </button>
-            </div>
-          </div>
-        </section>
-      ) : (
-        <form onSubmit={handleSubmit} noValidate className="glass-surface rounded-2xl p-6 sm:p-8 space-y-6">
-          {/* Step 1: WhatsApp Input at the very top */}
-          <div className="pb-6 border-b border-slate-200/80 dark:border-slate-800 space-y-2">
-            <WhatsAppInput
-              id="public-wa-number"
-              label="Nomor WhatsApp Aktif"
-              value={waNumber}
-              onChange={(val) => {
-                setWaNumber(val);
-                setFieldErrors((prev) => {
-                  if (!prev.wa_number) return prev;
-                  const next = { ...prev };
-                  delete next.wa_number;
-                  return next;
-                });
+            <button
+              type="button"
+              onClick={() => {
+                setStep('wa');
+                setFormError(null);
               }}
-              onBlur={() => void runParticipantLookup(waNumber)}
-              loading={lookupLoading}
-              statusNote={lookupStatusNote}
-              statusVariant={
-                lookupResult?.found ? 'success' : lookupLoading ? 'info' : 'neutral'
-              }
-              externalError={fieldErrors.wa_number || null}
-            />
+              className="btn-liquid btn-liquid-subtle inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold whitespace-nowrap shrink-0"
+            >
+              <ArrowLeft className="w-3.5 h-3.5 shrink-0" />
+              <span>Ganti Nomor</span>
+            </button>
           </div>
 
-          {/* Step 2: 100% Dynamic Fields (text, number, radio, select, autosearch) */}
-          <div className="space-y-5">
+          {lookupResult?.found ? (
+            <div className="p-3 rounded-xl bg-emerald-50/90 dark:bg-emerald-950/40 border border-emerald-200/80 dark:border-emerald-900/60 text-xs font-medium text-emerald-800 dark:text-emerald-300 flex items-start gap-2">
+              <UserCheck className="w-4 h-4 shrink-0 mt-0.5" />
+              <span>
+                {lookupResult.already_registered_in_event
+                  ? `Data Anda ditemukan (${lookupResult.join_count || 1}x masuk pada agenda ini). Periksa kembali lalu klik Gabung Zoom.`
+                  : 'Data Anda ditemukan dan sudah terisi otomatis. Periksa kembali lalu klik Gabung Zoom.'}
+              </span>
+            </div>
+          ) : (
+            <div className="p-3 rounded-xl bg-sky-50/90 dark:bg-sky-950/35 border border-sky-200/80 dark:border-sky-900/60 text-xs font-medium text-sky-800 dark:text-sky-300 flex items-start gap-2">
+              <Info className="w-4 h-4 shrink-0 mt-0.5" />
+              <span>
+                Nomor belum tercatat sebelumnya. Lengkapi data di bawah ini sekali saja — pertemuan berikutnya akan terisi otomatis.
+              </span>
+            </div>
+          )}
+
+          {/* Pertanyaan Dinamis Agenda */}
+          <div className="space-y-4">
             {activeEvent.fields.map((field) => {
               const value = answers[field.field_key] || '';
               const error = fieldErrors[field.field_key] || null;
@@ -577,6 +681,14 @@ export const PublicRegistrationView: React.FC<PublicRegistrationViewProps> = ({
                 : '';
               const isWaitingParent = Boolean(field.parent_field_key && !parentValue);
               const options = getOptionsForField(field, answers);
+              const isEmptyBranch = Boolean(
+                field.parent_field_key && parentValue && options.length === 0
+              );
+              const branchHint = isWaitingParent
+                ? parentField
+                  ? `Pilih "${parentField.label}" terlebih dahulu.`
+                  : 'Pilih pertanyaan sebelumnya terlebih dahulu.'
+                : `Tidak ada pilihan lanjutan untuk "${parentValue}".`;
 
               if (field.field_type === 'autosearch') {
                 return (
@@ -586,15 +698,11 @@ export const PublicRegistrationView: React.FC<PublicRegistrationViewProps> = ({
                     label={field.label}
                     value={value}
                     options={options}
-                    onChange={(val) => handleFieldChange(field.field_key, val)}
+                    onChange={(val) => handleFieldChange(field, val)}
                     placeholder={field.placeholder || `Cari ${field.label.toLowerCase()}...`}
-                    required={field.required}
-                    disabled={isWaitingParent}
-                    disabledHint={
-                      parentField
-                        ? `Pilih ${parentField.label} terlebih dahulu untuk memuat daftar opsi.`
-                        : 'Pilih induk terlebih dahulu.'
-                    }
+                    required={field.required && !isEmptyBranch}
+                    disabled={isWaitingParent || isEmptyBranch}
+                    disabledHint={branchHint}
                     error={error}
                   />
                 );
@@ -605,16 +713,14 @@ export const PublicRegistrationView: React.FC<PublicRegistrationViewProps> = ({
                   <fieldset key={field.field_id} className="space-y-2">
                     <legend className="block text-sm font-semibold text-slate-800 dark:text-slate-100">
                       {field.label}
-                      {field.required && <span className="text-red-500 ml-1">*</span>}
+                      {field.required && !isEmptyBranch && <span className="text-red-500 ml-1">*</span>}
                     </legend>
-                    {isWaitingParent ? (
-                      <p className="text-xs text-slate-500 dark:text-slate-400 py-2">
-                        {parentField
-                          ? `Pilih ${parentField.label} terlebih dahulu untuk melihat pilihan.`
-                          : 'Pilih induk terlebih dahulu.'}
+                    {isWaitingParent || isEmptyBranch ? (
+                      <p className="text-xs text-slate-500 dark:text-slate-400 py-1.5">
+                        {branchHint}
                       </p>
                     ) : (
-                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                         {options.map((opt, idx) => {
                           const checked = value === opt.value;
                           return (
@@ -623,7 +729,7 @@ export const PublicRegistrationView: React.FC<PublicRegistrationViewProps> = ({
                               className={`flex items-center gap-2.5 min-h-[44px] px-3.5 py-2.5 rounded-xl border text-sm font-medium cursor-pointer transition-colors ${
                                 checked
                                   ? 'border-sky-600 dark:border-sky-400 bg-sky-50/90 dark:bg-sky-950/50 text-sky-900 dark:text-sky-100'
-                                  : 'border-slate-200/90 dark:border-slate-700/80 bg-white/70 dark:bg-slate-900/50 text-slate-700 dark:text-slate-200 hover:border-slate-300 dark:hover:border-slate-600'
+                                  : 'border-slate-200/90 dark:border-slate-700/80 bg-white/75 dark:bg-slate-900/50 text-slate-700 dark:text-slate-200 hover:border-slate-300 dark:hover:border-slate-600'
                               }`}
                             >
                               <input
@@ -631,7 +737,7 @@ export const PublicRegistrationView: React.FC<PublicRegistrationViewProps> = ({
                                 name={`fld-${field.field_key}`}
                                 value={opt.value}
                                 checked={checked}
-                                onChange={() => handleFieldChange(field.field_key, opt.value)}
+                                onChange={() => handleFieldChange(field, opt.value)}
                                 className="w-4 h-4 text-sky-600 border-slate-300 focus:ring-sky-500 shrink-0"
                               />
                               <span className="leading-snug">{opt.label}</span>
@@ -655,20 +761,20 @@ export const PublicRegistrationView: React.FC<PublicRegistrationViewProps> = ({
                       className="block text-sm font-semibold text-slate-800 dark:text-slate-100"
                     >
                       {field.label}
-                      {field.required && <span className="text-red-500 ml-1">*</span>}
+                      {field.required && !isEmptyBranch && <span className="text-red-500 ml-1">*</span>}
                     </label>
                     <select
                       id={`fld-${field.field_key}`}
-                      disabled={isWaitingParent}
+                      disabled={isWaitingParent || isEmptyBranch}
                       value={value}
-                      onChange={(e) => handleFieldChange(field.field_key, e.target.value)}
+                      onChange={(e) => handleFieldChange(field, e.target.value)}
                       className={`glass-input w-full h-11 px-3.5 rounded-xl text-sm text-slate-900 dark:text-slate-100 disabled:opacity-60 ${
                         error ? '!border-red-500 dark:!border-red-400' : ''
                       }`}
                     >
                       <option value="" className="bg-white dark:bg-slate-900">
-                        {isWaitingParent && parentField
-                          ? `Pilih ${parentField.label} terlebih dahulu`
+                        {isWaitingParent || isEmptyBranch
+                          ? branchHint
                           : field.placeholder || `Pilih ${field.label}`}
                       </option>
                       {options.map((opt, idx) => (
@@ -690,23 +796,32 @@ export const PublicRegistrationView: React.FC<PublicRegistrationViewProps> = ({
 
               return (
                 <div key={field.field_id} className="space-y-1.5">
-                  <label
-                    htmlFor={`fld-${field.field_key}`}
-                    className="block text-sm font-semibold text-slate-800 dark:text-slate-100"
-                  >
-                    {field.label}
-                    {field.required && <span className="text-red-500 ml-1">*</span>}
-                  </label>
+                  <div className="flex items-center justify-between gap-2">
+                    <label
+                      htmlFor={`fld-${field.field_key}`}
+                      className="block text-sm font-semibold text-slate-800 dark:text-slate-100"
+                    >
+                      {field.label}
+                      {field.required && <span className="text-red-500 ml-1">*</span>}
+                    </label>
+                    {field.field_type === 'text' && field.auto_uppercase && (
+                      <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                        Otomatis huruf besar
+                      </span>
+                    )}
+                  </div>
                   <input
                     id={`fld-${field.field_key}`}
                     type={field.field_type === 'number' ? 'number' : 'text'}
                     inputMode={field.field_type === 'number' ? 'numeric' : 'text'}
                     value={value}
-                    onChange={(e) => handleFieldChange(field.field_key, e.target.value)}
+                    onChange={(e) => handleFieldChange(field, e.target.value)}
                     placeholder={field.placeholder || `Masukkan ${field.label.toLowerCase()}`}
                     className={`glass-input w-full h-11 px-4 rounded-xl text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 ${
                       field.field_type === 'number' ? 'font-mono-tabular' : ''
-                    } ${error ? '!border-red-500 dark:!border-red-400' : ''}`}
+                    } ${field.field_type === 'text' && field.auto_uppercase ? 'uppercase' : ''} ${
+                      error ? '!border-red-500 dark:!border-red-400' : ''
+                    }`}
                   />
                   {error && (
                     <p className="text-xs font-medium text-red-600 dark:text-red-400">{error}</p>
@@ -716,50 +831,149 @@ export const PublicRegistrationView: React.FC<PublicRegistrationViewProps> = ({
             })}
           </div>
 
-          {/* Live Zoom Display Name Preview */}
           {liveDisplayNamePreview && (
-            <div className="pt-2">
-              <div className="px-4 py-3 rounded-xl bg-slate-100/80 dark:bg-slate-800/50 border border-slate-200/80 dark:border-slate-700/60 flex flex-col sm:flex-row sm:items-center justify-between gap-1.5">
-                <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
-                  Pratinjau Nama Zoom:
-                </span>
-                <span className="text-sm font-semibold text-slate-900 dark:text-slate-100 break-words">
-                  {liveDisplayNamePreview}
-                </span>
-              </div>
+            <div className="p-3.5 rounded-xl bg-slate-100/80 dark:bg-slate-800/50 border border-slate-200/80 dark:border-slate-700/60 space-y-0.5 text-center">
+              <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                Nama Anda di Ruang Zoom
+              </p>
+              <p className="text-sm font-bold text-slate-900 dark:text-slate-100 break-words">
+                {liveDisplayNamePreview}
+              </p>
             </div>
           )}
 
           {formError && (
-            <div className="p-3.5 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900/60 text-xs font-medium text-red-700 dark:text-red-300">
+            <div className="p-3 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900/60 text-xs font-medium text-red-700 dark:text-red-300">
               {formError}
             </div>
           )}
 
-          <div className="pt-2">
-            <button
-              type="submit"
-              disabled={submitting}
-              className="w-full h-12 inline-flex items-center justify-center gap-2.5 px-6 rounded-xl bg-sky-600 hover:bg-sky-700 disabled:opacity-60 text-white text-sm font-semibold shadow-sm transition-colors whitespace-nowrap"
-            >
-              {submitting ? (
-                <>
-                  <Loader2 className="w-4 h-4 animate-spin shrink-0" />
-                  <span>Menyiapkan Link Zoom...</span>
-                </>
-              ) : (
-                <>
-                  <Video className="w-4 h-4 shrink-0" />
-                  <span>
-                    {lookupResult?.already_registered_in_event
-                      ? 'Perbarui Data & Gabung Zoom'
-                      : 'Daftar & Dapatkan Link Zoom'}
-                  </span>
-                </>
-              )}
-            </button>
-          </div>
+          <button
+            type="submit"
+            className="btn-liquid btn-liquid-primary w-full h-12 inline-flex items-center justify-center gap-2.5 px-6 text-sm font-semibold whitespace-nowrap"
+          >
+            <Video className="w-4 h-4 shrink-0" />
+            <span>
+              {lookupResult?.already_registered_in_event
+                ? 'Perbarui & Gabung Zoom'
+                : 'Gabung Zoom Sekarang'}
+            </span>
+          </button>
         </form>
+      )}
+
+      {/* LANGKAH 3: AKSES RUANG ZOOM SIAP SEGERA */}
+      {step === 'done' && submitResult && (
+        <section className="glass-surface rounded-2xl p-5 sm:p-6 space-y-5">
+          <div className="space-y-1.5 border-b border-slate-200/80 dark:border-slate-800 pb-4 text-center">
+            <div className="inline-flex items-center justify-center gap-1.5 text-emerald-700 dark:text-emerald-400 text-xs font-semibold">
+              <UserCheck className="w-4 h-4 shrink-0" />
+              <span>
+                {submitResult.join_type === 'REJOIN_UPDATE'
+                  ? 'Data Diperbarui — Siap Masuk Ulang'
+                  : 'Pendaftaran Berhasil'}
+              </span>
+            </div>
+            <h2 className="text-lg font-bold text-slate-900 dark:text-slate-50">
+              Tautan Ruang Zoom Anda Siap
+            </h2>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+              WA {submitResult.wa_number} · Kunjungan ke-{submitResult.join_count} ·{' '}
+              {formatDateTimeID(submitResult.joined_at)}
+            </p>
+          </div>
+
+          <div className="space-y-4">
+            <div className="p-4 rounded-xl bg-slate-100/80 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700/70 space-y-2.5 text-center">
+              <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                Nama Tampilan Zoom Anda
+              </p>
+              <p className="text-base font-bold text-slate-900 dark:text-slate-100 break-words">
+                {submitResult.display_name}
+              </p>
+              <button
+                type="button"
+                onClick={() => void handleCopy(submitResult.display_name, 'name')}
+                className="btn-liquid btn-liquid-subtle inline-flex items-center justify-center gap-2 px-3.5 py-2 text-xs font-semibold whitespace-nowrap"
+              >
+                {copiedKey === 'name' ? (
+                  <>
+                    <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                    <span>Nama Disalin</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy className="w-3.5 h-3.5 shrink-0" />
+                    <span>Salin Nama</span>
+                  </>
+                )}
+              </button>
+            </div>
+
+            <div className="space-y-2.5">
+              <a
+                href={submitResult.zoom_url}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="btn-liquid btn-liquid-primary w-full h-12 inline-flex items-center justify-center gap-2.5 px-6 text-sm font-semibold whitespace-nowrap"
+              >
+                <Video className="w-4 h-4 shrink-0" />
+                <span>Buka Zoom Sekarang</span>
+                <ExternalLink className="w-4 h-4 shrink-0 opacity-85" />
+              </a>
+
+              <button
+                type="button"
+                onClick={() => void handleCopy(submitResult.zoom_url, 'link')}
+                className="btn-liquid btn-liquid-subtle w-full h-11 inline-flex items-center justify-center gap-2 px-5 text-xs font-semibold whitespace-nowrap"
+              >
+                {copiedKey === 'link' ? (
+                  <>
+                    <Check className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                    <span>Tautan Disalin</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy className="w-4 h-4 shrink-0" />
+                    <span>Salin Tautan Zoom</span>
+                  </>
+                )}
+              </button>
+            </div>
+
+            <div className="flex items-start gap-2.5 p-3 rounded-xl bg-slate-50/90 dark:bg-slate-800/40 border border-slate-200/80 dark:border-slate-700/60 text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
+              <Info className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0 mt-0.5" />
+              <p>
+                Tips: Di beberapa ponsel atau aplikasi Zoom yang sudah masuk akun, nama kadang belum berubah otomatis. Tekan <strong>Salin Nama</strong> di atas lalu tempel di menu Ganti Nama (Rename) di dalam Zoom.
+              </p>
+            </div>
+
+            <div className="pt-1 flex items-center justify-between gap-3">
+              <button
+                type="button"
+                onClick={() => setStep('form')}
+                className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:text-sky-700 dark:hover:text-sky-400 transition-colors"
+              >
+                <RefreshCw className="w-3.5 h-3.5 shrink-0" />
+                <span>Ubah Data Saya</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setWaNumber('');
+                  setAnswers({});
+                  setLookupResult(null);
+                  setSubmitResult(null);
+                  setStep('wa');
+                }}
+                className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 transition-colors"
+              >
+                <span>Peserta Lain</span>
+              </button>
+            </div>
+          </div>
+        </section>
       )}
     </div>
   );

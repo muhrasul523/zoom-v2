@@ -54,12 +54,10 @@ export const AutosearchSelect: React.FC<AutosearchSelectProps> = ({
     );
   }, [options, query]);
 
-  // Reset highlighted index when query or list changes
   React.useEffect(() => {
     setHighlightedIdx(0);
   }, [query, options.length]);
 
-  // Close when clicking outside
   React.useEffect(() => {
     const onDocMouseDown = (e: MouseEvent) => {
       if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
@@ -71,7 +69,6 @@ export const AutosearchSelect: React.FC<AutosearchSelectProps> = ({
     return () => document.removeEventListener('mousedown', onDocMouseDown);
   }, []);
 
-  // Keep active keyboard item scrolled into view
   React.useEffect(() => {
     if (!open || !listRef.current) return;
     const activeEl = listRef.current.children[highlightedIdx] as HTMLElement | undefined;
@@ -211,7 +208,7 @@ export const AutosearchSelect: React.FC<AutosearchSelectProps> = ({
           >
             {filtered.length === 0 ? (
               <li className="px-3.5 py-3 text-sm text-slate-500 dark:text-slate-400 text-center">
-                Tidak ada opsi yang cocok dengan "{query}".
+                Pilihan tidak ditemukan untuk "{query}".
               </li>
             ) : (
               filtered.map((opt, idx) => {

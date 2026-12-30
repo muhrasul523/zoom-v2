@@ -1,24 +1,20 @@
 /**
  * ============================================================================
- * RUANGZOOM — BACKEND GOOGLE APPS SCRIPT (Code.gs)
+ * RUANGZOOM — LAYANAN PENYIMPANAN GOOGLE APPS SCRIPT (Code.gs)
  * ============================================================================
- * Arsitektur:
- * - Database 100% berbasis Google Sheets (7 Tab: EVENTS, FORM_FIELDS,
- *   DEPENDENT_OPTIONS, PARTICIPANTS, REGISTRATIONS, JOIN_HISTORY, SETTINGS)
- * - Pemetaan kolom 100% dinamis berdasarkan nama header baris 1 (anti rusak
- *   meski urutan kolom diubah)
+ * Fitur:
+ * - Setup otomatis 7 tab: EVENTS, FORM_FIELDS, DEPENDENT_OPTIONS,
+ *   PARTICIPANTS, REGISTRATIONS, JOIN_HISTORY, SETTINGS
+ * - Pemetaan kolom dinamis berdasarkan nama header baris 1
  * - LockService.getScriptLock() pada seluruh operasi tulis
- * - Validasi ketat nomor WhatsApp murni 628... (/^628\d{7,13}$/) & simpan
- *   Plain Text (@) agar tidak pernah berubah menjadi notasi ilmiah (6.28E+11)
- * - Proteksi Formula Injection (=, +, -, @, tab, cr) pada setiap input teks
- * - Mendukung 5 tipe pertanyaan dinamis: text, number, radio, select, autosearch
- *   + cascading dependent_options + alias opsi opsional (Label | NilaiZoom)
- * - Generator link Zoom Telkomsel (?pwd=...&uname=DPW+Aceh+-+M+Hatta#success)
+ * - Validasi ketat nomor WhatsApp murni 628... (/^628\d{7,13}$/) + format teks (@)
+ * - Proteksi formula injection pada semua input
+ * - Dukungan 5 jenis pertanyaan (text, number, radio, select, autosearch),
+ *   auto_uppercase (huruf besar otomatis), opsi bercabang, dan alias nama Zoom
+ * - Dukungan import massal peserta (bulkSaveParticipants) dalam satu kali kirim
  * ============================================================================
  */
 
-// Opsional: Isi ID Spreadsheet jika Code.gs dibuat terpisah (standalone).
-// Kosongkan ('') jika Code.gs dibuka dari Extensions -> Apps Script di Spreadsheet.
 var SPREADSHEET_ID = '';
 
 var SHEET_NAMES = {
@@ -55,6 +51,7 @@ var SHEET_SCHEMAS = {
     'placeholder',
     'options_json',
     'parent_field_key',
+    'auto_uppercase',
   ],
   DEPENDENT_OPTIONS: [
     'option_id',
@@ -105,11 +102,6 @@ var SHEET_SCHEMAS = {
   ],
 };
 
-/**
- * Fungsi sekali klik untuk membuat seluruh tab sheet, header, format teks (@)
- * pada kolom nomor WhatsApp, dan contoh data awal.
- * Aman dijalankan ulang: tidak menimpa data yang sudah ada jika sheet sudah terisi.
- */
 function setupDatabase() {
   var ss = getSpreadsheet_();
   var now = getNowIso_();
@@ -128,7 +120,6 @@ function setupDatabase() {
       ensureHeadersExist_(sheet, headers);
     }
 
-    // Pastikan kolom wa_number selalu berformat Plain Text (@)
     var headerMap = getHeaderMap_(sheet);
     if (headerMap.hasOwnProperty('wa_number')) {
       var waCol = headerMap['wa_number'] + 1;
@@ -136,32 +127,31 @@ function setupDatabase() {
     }
   });
 
-  // Seed SETTINGS jika masih kosong
   var settingsSheet = ss.getSheetByName(SHEET_NAMES.SETTINGS);
   if (settingsSheet.getLastRow() <= 1) {
     var defaultSettings = [
       {
         setting_key: 'admin_access_code',
         setting_value: 'ZOOMADMIN2026',
-        description: 'Kode akses rahasia untuk membuka Panel Admin RuangZoom',
+        description: 'Kode masuk rahasia untuk halaman pengelola',
         updated_at: now,
       },
       {
         setting_key: 'app_title',
         setting_value: 'RuangZoom',
-        description: 'Nama portal registrasi Zoom',
+        description: 'Nama portal pendaftaran Zoom',
         updated_at: now,
       },
       {
         setting_key: 'organization_name',
         setting_value: 'Sekretariat Nasional',
-        description: 'Nama penyelenggara / organisasi',
+        description: 'Nama penyelenggara rapat',
         updated_at: now,
       },
       {
         setting_key: 'timezone',
         setting_value: 'Asia/Jakarta',
-        description: 'Zona waktu standar pencatatan',
+        description: 'Zona waktu pencatatan',
         updated_at: now,
       },
     ];
@@ -170,7 +160,6 @@ function setupDatabase() {
     });
   }
 
-  // Seed EVENTS, FORM_FIELDS, DEPENDENT_OPTIONS jika EVENTS masih kosong
   var eventsSheet = ss.getSheetByName(SHEET_NAMES.EVENTS);
   if (eventsSheet.getLastRow() <= 1) {
     var sampleEvents = [
@@ -178,7 +167,7 @@ function setupDatabase() {
         event_id: 'EVT-RAKERNAS-2026',
         title: 'Rapat Koordinasi Nasional & Konsolidasi Wilayah',
         description:
-          'Rapat koordinasi resmi pengurus DPP, DPW, dan DPD seluruh Indonesia. Masukkan nomor WhatsApp Anda terlebih dahulu untuk pengisian otomatis.',
+          'Rapat koordinasi resmi pengurus DPP, DPW, dan DPD seluruh Indonesia.',
         schedule_text: 'Kamis, 15 Januari 2026 · 09:00 – 12:00 WIB',
         zoom_base_url: 'https://telkomsel.zoom.us/j/93256699072',
         zoom_pwd: 'HQxlO6ku9T4vWgLpo8vMQrJH08UYLo.1',
@@ -189,9 +178,9 @@ function setupDatabase() {
       },
       {
         event_id: 'EVT-WEBINAR-DIGITAL',
-        title: 'Klinik Transformasi Digital & Manajemen Data Anggota',
+        title: 'Pertemuan Koordinasi & Evaluasi Program',
         description:
-          'Sesi praktik implementasi alur registrasi cepat dan pelaporan terpadu untuk admin dan koordinator divisi.',
+          'Sesi pemaparan pembaruan operasional dan tanya jawab lintas bidang.',
         schedule_text: 'Selasa, 20 Januari 2026 · 14:00 – 16:00 WIB',
         zoom_base_url: 'https://telkomsel.zoom.us/j/91288345001',
         zoom_pwd: 'Dig2026Meet',
@@ -218,6 +207,7 @@ function setupDatabase() {
         placeholder: 'Contoh: M Hatta',
         options_json: '[]',
         parent_field_key: '',
+        auto_uppercase: 'FALSE',
       },
       {
         field_id: 'FLD-002',
@@ -230,6 +220,7 @@ function setupDatabase() {
         placeholder: 'Pilih DPP, DPW, atau DPD',
         options_json: JSON.stringify(['DPP', 'DPW', 'DPD']),
         parent_field_key: '',
+        auto_uppercase: 'FALSE',
       },
       {
         field_id: 'FLD-003',
@@ -242,6 +233,7 @@ function setupDatabase() {
         placeholder: 'Ketik untuk mencari wilayah atau bidang...',
         options_json: '[]',
         parent_field_key: 'unit',
+        auto_uppercase: 'FALSE',
       },
       {
         field_id: 'FLD-004',
@@ -254,6 +246,7 @@ function setupDatabase() {
         placeholder: 'Contoh: Ketua, Sekretaris, Koordinator',
         options_json: '[]',
         parent_field_key: '',
+        auto_uppercase: 'FALSE',
       },
       {
         field_id: 'FLD-101',
@@ -266,6 +259,7 @@ function setupDatabase() {
         placeholder: 'Masukkan nama lengkap Anda',
         options_json: '[]',
         parent_field_key: '',
+        auto_uppercase: 'FALSE',
       },
       {
         field_id: 'FLD-102',
@@ -285,6 +279,7 @@ function setupDatabase() {
           'Tim Administrasi Wilayah',
         ]),
         parent_field_key: '',
+        auto_uppercase: 'FALSE',
       },
       {
         field_id: 'FLD-103',
@@ -297,6 +292,7 @@ function setupDatabase() {
         placeholder: 'Pilih peran Anda',
         options_json: JSON.stringify(['Koordinator', 'Operator Zoom', 'Admin Data', 'Peserta Umum']),
         parent_field_key: '',
+        auto_uppercase: 'FALSE',
       },
     ];
     sampleFields.forEach(function (fld) {
@@ -389,7 +385,6 @@ function setupDatabase() {
     });
   }
 
-  // Seed PARTICIPANTS jika kosong
   var participantsSheet = ss.getSheetByName(SHEET_NAMES.PARTICIPANTS);
   if (participantsSheet.getLastRow() <= 1) {
     var sampleParticipants = [
@@ -411,7 +406,7 @@ function setupDatabase() {
         default_region: 'DPP - Bidang Infokom & Digital',
         default_role: 'Koordinator',
         extra_fields_json: JSON.stringify({ instansi: 'Divisi Teknologi Informasi' }),
-        notes: 'PIC Digitalisasi Pusat',
+        notes: 'Perwakilan Pusat',
         created_at: now,
         updated_at: now,
       },
@@ -432,14 +427,13 @@ function setupDatabase() {
     });
   }
 
-  // Hapus sheet default "Sheet1" jika kosong dan sheet lain sudah dibuat
   var defaultSheet = ss.getSheetByName('Sheet1');
   if (defaultSheet && ss.getSheets().length > 1 && defaultSheet.getLastRow() === 0) {
     ss.deleteSheet(defaultSheet);
   }
 
-  Logger.log('setupDatabase() selesai! Seluruh 7 tab sheet RuangZoom siap digunakan.');
-  return { ok: true, message: 'setupDatabase selesai.' };
+  Logger.log('setupDatabase() selesai! Seluruh 7 tab siap digunakan.');
+  return { ok: true, message: 'Setup selesai.' };
 }
 
 /* ==========================================================================
@@ -455,7 +449,7 @@ function doGet(e) {
       var settings = getSettingsMap_();
       return jsonResponse_({
         ok: true,
-        service: 'RuangZoom Apps Script Backend',
+        service: 'RuangZoom',
         app_title: settings.app_title || 'RuangZoom',
         organization_name: settings.organization_name || 'Sekretariat Nasional',
         timestamp: getNowIso_(),
@@ -496,11 +490,11 @@ function doGet(e) {
       return jsonResponse_(handleGetParticipants_());
     }
 
-    return jsonResponse_({ ok: false, error: 'Action GET tidak dikenali: ' + action });
+    return jsonResponse_({ ok: false, error: 'Permintaan tidak dikenali.' });
   } catch (err) {
     return jsonResponse_({
       ok: false,
-      error: err && err.message ? err.message : String(err),
+      error: err && err.message ? err.message : 'Terjadi kendala sementara. Silakan coba lagi.',
     });
   }
 }
@@ -518,12 +512,11 @@ function doPost(e) {
       return jsonResponse_(handleVerifyAdmin_(payload.access_code || payload.admin_code || ''));
     }
 
-    // Seluruh operasi tulis wajib menggunakan LockService untuk mencegah bentrok data
     lockAcquired = lock.tryLock(25000);
     if (!lockAcquired) {
       return jsonResponse_({
         ok: false,
-        error: 'Server sedang sibuk memproses permintaan lain. Silakan coba beberapa detik lagi.',
+        error: 'Sedang ramai diakses. Silakan coba beberapa detik lagi.',
       });
     }
 
@@ -551,6 +544,11 @@ function doPost(e) {
       return jsonResponse_(handleSaveParticipant_(payload.participant || payload));
     }
 
+    if (action === 'bulkSaveParticipants') {
+      assertAdminCode_(payload.admin_code || '');
+      return jsonResponse_(handleBulkSaveParticipants_(payload.participants || []));
+    }
+
     if (action === 'deleteParticipant') {
       assertAdminCode_(payload.admin_code || '');
       return jsonResponse_(handleDeleteParticipant_(payload.wa_number || ''));
@@ -561,11 +559,11 @@ function doPost(e) {
       return jsonResponse_(handleUpdateSettings_(payload.settings || {}));
     }
 
-    return jsonResponse_({ ok: false, error: 'Action POST tidak dikenali: ' + action });
+    return jsonResponse_({ ok: false, error: 'Permintaan tidak dikenali.' });
   } catch (err) {
     return jsonResponse_({
       ok: false,
-      error: err && err.message ? err.message : String(err),
+      error: err && err.message ? err.message : 'Terjadi kendala sementara. Silakan coba lagi.',
     });
   } finally {
     if (lockAcquired) {
@@ -597,7 +595,7 @@ function handleGetPublicBootstrap_(requestedEventId) {
           ok: true,
           events: allEvents,
           selected_event_id: allEvents.length > 0 ? allEvents[0].event_id : '',
-          warning: 'Agenda yang diminta sedang tidak aktif.',
+          warning: 'Agenda yang diminta sedang ditutup pendaftarannya.',
           organization_name: settings.organization_name || 'Sekretariat Nasional',
           app_title: settings.app_title || 'RuangZoom',
         };
@@ -619,7 +617,7 @@ function handleGetPublicBootstrap_(requestedEventId) {
 
 function handleGetEventSchema_(eventId) {
   if (!eventId) {
-    throw new Error('Parameter event_id wajib diisi.');
+    throw new Error('Silakan pilih agenda rapat terlebih dahulu.');
   }
   var allEvents = buildFullEventsList_(false);
   var found = null;
@@ -630,7 +628,7 @@ function handleGetEventSchema_(eventId) {
     }
   }
   if (!found) {
-    throw new Error('Agenda tidak ditemukan: ' + eventId);
+    throw new Error('Agenda rapat tidak ditemukan.');
   }
   return { ok: true, event: found };
 }
@@ -740,7 +738,7 @@ function handleLookupParticipant_(rawWaNumber, eventId) {
 function handleSubmitRegistration_(payload) {
   var eventId = String(payload.event_id || '').trim();
   if (!eventId) {
-    throw new Error('Agenda (event_id) wajib dipilih.');
+    throw new Error('Silakan pilih agenda rapat terlebih dahulu.');
   }
 
   var waNumber = validateWhatsAppStrict_(payload.wa_number || '');
@@ -758,13 +756,16 @@ function handleSubmitRegistration_(payload) {
     var rawVal = answers[field.field_key];
     var strVal = rawVal !== undefined && rawVal !== null ? String(rawVal).trim() : '';
 
+    if (field.auto_uppercase && field.field_type === 'text') {
+      strVal = strVal.toUpperCase();
+    }
+
     if (field.required && !strVal) {
-      throw new Error('Kolom "' + field.label + '" wajib diisi.');
+      throw new Error('Mohon lengkapi bagian "' + field.label + '" terlebih dahulu.');
     }
 
     var resolvedZoomVal = strVal;
 
-    // Validasi & resolusi alias jika field memiliki opsi dependent atau opsi mandiri
     if (strVal && field.parent_field_key) {
       var parentVal = String(answers[field.parent_field_key] || '').trim();
       var depMap = eventSchema.dependent_options[field.field_key] || {};
@@ -773,7 +774,7 @@ function handleSubmitRegistration_(payload) {
         var matchedOpt = findParsedOptionMatch_(allowedRaw, strVal);
         if (!matchedOpt) {
           throw new Error(
-            'Pilihan "' + strVal + '" pada kolom "' + field.label + '" tidak sesuai dengan "' + parentVal + '".'
+            'Pilihan "' + strVal + '" pada "' + field.label + '" tidak cocok dengan "' + parentVal + '".'
           );
         }
         strVal = matchedOpt.label;
@@ -872,15 +873,15 @@ function handleSubmitRegistration_(payload) {
 function handleVerifyAdmin_(accessCode) {
   var code = String(accessCode || '').trim();
   if (!code) {
-    throw new Error('Kode akses admin wajib diisi.');
+    throw new Error('Kode masuk admin wajib diisi.');
   }
   var settings = getSettingsMap_();
   var expected = String(settings.admin_access_code || '').trim();
   if (!expected) {
-    throw new Error('admin_access_code belum diatur di sheet SETTINGS. Jalankan setupDatabase() terlebih dahulu.');
+    throw new Error('Kode masuk admin belum diatur.');
   }
   if (code !== expected) {
-    throw new Error('Kode akses admin tidak sesuai.');
+    throw new Error('Kode masuk admin tidak cocok.');
   }
   return {
     ok: true,
@@ -912,7 +913,7 @@ function handleAdminBootstrap_() {
 }
 
 function handleToggleEventStatus_(eventId, isActive) {
-  if (!eventId) throw new Error('event_id wajib diisi.');
+  if (!eventId) throw new Error('Agenda belum dipilih.');
   var eventsSheet = getSheetOrThrow_(SHEET_NAMES.EVENTS);
   var rows = getSheetObjectsWithRowIndex_(eventsSheet);
   for (var i = 0; i < rows.length; i++) {
@@ -930,7 +931,7 @@ function handleToggleEventStatus_(eventId, isActive) {
       return { ok: true, event_id: eventId, is_active: nextVal === 'TRUE' };
     }
   }
-  throw new Error('Agenda tidak ditemukan: ' + eventId);
+  throw new Error('Agenda rapat tidak ditemukan.');
 }
 
 function handleSaveEvent_(payload) {
@@ -945,9 +946,9 @@ function handleSaveEvent_(payload) {
   var renameTemplate = String(ev.rename_template || '').trim();
 
   if (!title) throw new Error('Judul agenda wajib diisi.');
-  if (!zoomBaseUrl) throw new Error('Zoom Base URL wajib diisi.');
-  if (!renameTemplate) throw new Error('Template Auto-Rename wajib diisi.');
-  if (fields.length === 0) throw new Error('Minimal harus ada 1 pertanyaan form pada agenda.');
+  if (!zoomBaseUrl) throw new Error('Tautan Zoom wajib diisi.');
+  if (!renameTemplate) throw new Error('Format nama Zoom wajib diisi.');
+  if (fields.length === 0) throw new Error('Minimal harus ada 1 pertanyaan.');
 
   var now = getNowIso_();
   var eventId = String(ev.event_id || '').trim();
@@ -956,7 +957,7 @@ function handleSaveEvent_(payload) {
       Math.floor(1000 + Math.random() * 9000);
   } else {
     eventId = eventId.replace(/[^A-Za-z0-9_-]/g, '').toUpperCase();
-    if (!eventId) throw new Error('Format Event ID hanya boleh huruf, angka, garis bawah, atau tanda hubung.');
+    if (!eventId) throw new Error('Kode agenda hanya boleh huruf, angka, garis bawah, atau tanda hubung.');
   }
 
   var eventsSheet = getSheetOrThrow_(SHEET_NAMES.EVENTS);
@@ -988,18 +989,19 @@ function handleSaveEvent_(payload) {
     appendObjectRow_(eventsSheet, eventRecord, []);
   }
 
-  // Ganti seluruh FORM_FIELDS untuk event_id ini
   var fieldsSheet = getSheetOrThrow_(SHEET_NAMES.FORM_FIELDS);
+  ensureHeadersExist_(fieldsSheet, SHEET_SCHEMAS.FORM_FIELDS);
   deleteRowsWhere_(fieldsSheet, 'event_id', eventId);
 
   var allowedTypes = ['text', 'number', 'radio', 'select', 'autosearch'];
+  var fieldRowsToInsert = [];
   fields.forEach(function (fld, idx) {
     var key = String(fld.field_key || '')
       .trim()
       .toLowerCase()
       .replace(/[^a-z0-9_]/g, '_');
     if (!key) {
-      throw new Error('Field key pada pertanyaan #' + (idx + 1) + ' tidak valid.');
+      throw new Error('Kode singkat pada pertanyaan ke-' + (idx + 1) + ' belum diisi.');
     }
     var fieldType = String(fld.field_type || 'text').trim();
     if (allowedTypes.indexOf(fieldType) === -1) {
@@ -1009,25 +1011,24 @@ function handleSaveEvent_(payload) {
       ? fld.options.map(function (o) { return String(o).trim(); }).filter(Boolean)
       : [];
 
-    appendObjectRow_(
-      fieldsSheet,
-      {
-        field_id: String(fld.field_id || generateId_('FLD')),
-        event_id: eventId,
-        field_key: key,
-        label: String(fld.label || key).trim(),
-        field_type: fieldType,
-        required: fld.required === false || String(fld.required).toUpperCase() === 'FALSE' ? 'FALSE' : 'TRUE',
-        sort_order: idx + 1,
-        placeholder: String(fld.placeholder || '').trim(),
-        options_json: JSON.stringify(opts),
-        parent_field_key: String(fld.parent_field_key || '').trim(),
-      },
-      []
-    );
+    fieldRowsToInsert.push({
+      field_id: String(fld.field_id || generateId_('FLD')),
+      event_id: eventId,
+      field_key: key,
+      label: String(fld.label || key).trim(),
+      field_type: fieldType,
+      required: fld.required === false || String(fld.required).toUpperCase() === 'FALSE' ? 'FALSE' : 'TRUE',
+      sort_order: idx + 1,
+      placeholder: String(fld.placeholder || '').trim(),
+      options_json: JSON.stringify(opts),
+      parent_field_key: String(fld.parent_field_key || '').trim(),
+      auto_uppercase: fld.auto_uppercase === true || String(fld.auto_uppercase).toUpperCase() === 'TRUE' ? 'TRUE' : 'FALSE',
+    });
   });
+  if (fieldRowsToInsert.length > 0) {
+    appendBatchObjectRows_(fieldsSheet, fieldRowsToInsert, []);
+  }
 
-  // Ganti seluruh DEPENDENT_OPTIONS untuk event_id ini
   var depSheet = getSheetOrThrow_(SHEET_NAMES.DEPENDENT_OPTIONS);
   deleteRowsWhere_(depSheet, 'event_id', eventId);
 
@@ -1064,7 +1065,7 @@ function handleSaveEvent_(payload) {
 }
 
 function handleDeleteEvent_(eventId) {
-  if (!eventId) throw new Error('event_id wajib diisi.');
+  if (!eventId) throw new Error('Agenda belum dipilih.');
   deleteRowsWhere_(getSheetOrThrow_(SHEET_NAMES.EVENTS), 'event_id', eventId);
   deleteRowsWhere_(getSheetOrThrow_(SHEET_NAMES.FORM_FIELDS), 'event_id', eventId);
   deleteRowsWhere_(getSheetOrThrow_(SHEET_NAMES.DEPENDENT_OPTIONS), 'event_id', eventId);
@@ -1110,14 +1111,23 @@ function handleSaveParticipant_(p) {
     }
   }
 
-  var extraObj = p.extra_fields && typeof p.extra_fields === 'object' ? p.extra_fields : {};
+  var prevExtra = match ? safeJsonParse_(match.data.extra_fields_json, {}) : {};
+  var incomingExtra = p.extra_fields && typeof p.extra_fields === 'object' ? p.extra_fields : {};
+  var mergedExtra = {};
+  Object.keys(prevExtra).forEach(function (k) { mergedExtra[k] = prevExtra[k]; });
+  Object.keys(incomingExtra).forEach(function (k) {
+    if (incomingExtra[k] !== undefined && incomingExtra[k] !== null && String(incomingExtra[k]).trim() !== '') {
+      mergedExtra[k] = String(incomingExtra[k]).trim();
+    }
+  });
+
   var record = {
     wa_number: waNumber,
     full_name: fullName,
     default_unit: String(p.default_unit || '').trim(),
     default_region: String(p.default_region || '').trim(),
     default_role: String(p.default_role || '').trim(),
-    extra_fields_json: JSON.stringify(extraObj),
+    extra_fields_json: JSON.stringify(mergedExtra),
     notes: String(p.notes || '').trim(),
     created_at: match ? String(match.data.created_at || now) : now,
     updated_at: now,
@@ -1137,11 +1147,90 @@ function handleSaveParticipant_(p) {
       default_unit: record.default_unit,
       default_region: record.default_region,
       default_role: record.default_role,
-      extra_fields: extraObj,
+      extra_fields: mergedExtra,
       notes: record.notes,
       created_at: record.created_at,
       updated_at: record.updated_at,
     },
+  };
+}
+
+/**
+ * Import massal daftar peserta dalam satu kali proses cepat.
+ */
+function handleBulkSaveParticipants_(items) {
+  if (!Array.isArray(items) || items.length === 0) {
+    throw new Error('Tidak ada baris data peserta yang dapat diimpor.');
+  }
+
+  var now = getNowIso_();
+  var sheet = getSheetOrThrow_(SHEET_NAMES.PARTICIPANTS);
+  var existingRows = getSheetObjectsWithRowIndex_(sheet);
+  var existingByWa = {};
+  existingRows.forEach(function (r) {
+    var wa = cleanStoredWa_(r.data.wa_number);
+    if (wa) existingByWa[wa] = r;
+  });
+
+  var toInsert = [];
+  var insertedCount = 0;
+  var updatedCount = 0;
+  var skippedCount = 0;
+
+  items.forEach(function (p) {
+    try {
+      var waNumber = validateWhatsAppStrict_(p.wa_number || '');
+      var fullName = String(p.full_name || '').trim();
+      if (!fullName) {
+        skippedCount += 1;
+        return;
+      }
+
+      var match = existingByWa[waNumber];
+      var prevExtra = match ? safeJsonParse_(match.data.extra_fields_json, {}) : {};
+      var incomingExtra = p.extra_fields && typeof p.extra_fields === 'object' ? p.extra_fields : {};
+      var mergedExtra = {};
+      Object.keys(prevExtra).forEach(function (k) { mergedExtra[k] = prevExtra[k]; });
+      Object.keys(incomingExtra).forEach(function (k) {
+        if (incomingExtra[k] !== undefined && incomingExtra[k] !== null && String(incomingExtra[k]).trim() !== '') {
+          mergedExtra[k] = String(incomingExtra[k]).trim();
+        }
+      });
+
+      var record = {
+        wa_number: waNumber,
+        full_name: fullName,
+        default_unit: String(p.default_unit || (match ? match.data.default_unit : '') || '').trim(),
+        default_region: String(p.default_region || (match ? match.data.default_region : '') || '').trim(),
+        default_role: String(p.default_role || (match ? match.data.default_role : '') || '').trim(),
+        extra_fields_json: JSON.stringify(mergedExtra),
+        notes: String(p.notes || (match ? match.data.notes : '') || '').trim(),
+        created_at: match ? String(match.data.created_at || now) : now,
+        updated_at: now,
+      };
+
+      if (match) {
+        updateObjectRow_(sheet, match.rowIndex, record, ['wa_number']);
+        updatedCount += 1;
+      } else {
+        toInsert.push(record);
+        existingByWa[waNumber] = { rowIndex: -1, data: record };
+        insertedCount += 1;
+      }
+    } catch (e) {
+      skippedCount += 1;
+    }
+  });
+
+  if (toInsert.length > 0) {
+    appendBatchObjectRows_(sheet, toInsert, ['wa_number']);
+  }
+
+  return {
+    ok: true,
+    inserted: insertedCount,
+    updated: updatedCount,
+    skipped: skippedCount,
   };
 }
 
@@ -1220,7 +1309,7 @@ function handleUpdateSettings_(newSettings) {
     var val = String(newSettings[key]).trim();
     if (!val) return;
     if (key === 'admin_access_code' && val.length < 4) {
-      throw new Error('Kode akses admin baru minimal 4 karakter.');
+      throw new Error('Kode masuk admin baru minimal 4 karakter.');
     }
 
     var match = null;
@@ -1270,17 +1359,15 @@ function handleUpdateSettings_(newSettings) {
 }
 
 /* ==========================================================================
- * HELPER: SCHEMA BUILDER, ALIAS PARSER, AUTO-RENAME & ZOOM TELKOMSEL URL
+ * HELPER: ALIAS, AUTO-RENAME & LINK ZOOM TELKOMSEL
  * ========================================================================== */
 
 function parseOptionAlias_(rawEntry) {
   var text = String(rawEntry || '').trim();
-  // Format lama: {Tampil} {NilaiZoom}
   var braceMatch = text.match(/^\{(.+?)\}\s*\{(.+?)\}$/);
   if (braceMatch) {
     return { label: braceMatch[1].trim(), zoomValue: braceMatch[2].trim() };
   }
-  // Format baru: Tampil | NilaiZoom
   var pipeIdx = text.indexOf('|');
   if (pipeIdx !== -1) {
     var left = text.slice(0, pipeIdx).trim();
@@ -1327,6 +1414,7 @@ function buildFullEventsList_(onlyActive) {
       placeholder: String(f.placeholder || ''),
       options: safeJsonParse_(f.options_json, []),
       parent_field_key: String(f.parent_field_key || ''),
+      auto_uppercase: String(f.auto_uppercase || '').toUpperCase() === 'TRUE',
     });
   });
 
@@ -1380,7 +1468,6 @@ function buildFullEventsList_(onlyActive) {
 
 function buildDisplayName_(template, answers, waNumber) {
   var tpl = String(template || '{{nama}}');
-  // Dukung format {{field_key}} maupun {field_key}
   var result = tpl.replace(/\{\{?\s*([a-zA-Z0-9_]+)\s*\}?\}/g, function (_, key) {
     if (key === 'wa_number') return waNumber;
     return answers[key] ? String(answers[key]).trim() : '';
@@ -1397,10 +1484,6 @@ function buildDisplayName_(template, answers, waNumber) {
   return result || answers.nama || waNumber;
 }
 
-/**
- * Membangun URL Zoom Telkomsel sesuai format standar:
- * https://telkomsel.zoom.us/j/93256699072?pwd=XXX&uname=DPW+Aceh+-+M+Hatta#success
- */
 function buildZoomTelkomselUrl_(baseUrl, pwd, displayName) {
   var raw = String(baseUrl || '').trim().split('#')[0];
   var qIdx = raw.indexOf('?');
@@ -1444,10 +1527,6 @@ function buildZoomTelkomselUrl_(baseUrl, pwd, displayName) {
   return pathPart + (queryString ? '?' + queryString : '') + '#success';
 }
 
-/* ==========================================================================
- * HELPER: VALIDASI WHATSAPP KETAT & KEAMANAN SHEET
- * ========================================================================== */
-
 function validateWhatsAppStrict_(raw) {
   if (raw === undefined || raw === null) {
     throw new Error('Nomor WhatsApp wajib diisi.');
@@ -1455,12 +1534,12 @@ function validateWhatsAppStrict_(raw) {
   var str = String(raw);
   if (/[^0-9]/.test(str)) {
     throw new Error(
-      'Nomor WhatsApp hanya boleh berisi digit angka murni (628...) tanpa tanda +, spasi, tanda hubung, huruf, atau simbol.'
+      'Nomor WhatsApp hanya boleh berisi angka 628... tanpa spasi, tanda +, atau simbol.'
     );
   }
   if (!/^628\d{7,13}$/.test(str)) {
     throw new Error(
-      'Nomor WhatsApp wajib diawali 628 dan terdiri dari 10 hingga 16 digit angka (contoh: 6281234567890).'
+      'Nomor WhatsApp wajib diawali 628 dengan panjang 10 sampai 16 angka (contoh: 6281234567890).'
     );
   }
   return str;
@@ -1476,7 +1555,6 @@ function sanitizeForSheet_(value, forcePlainText) {
   if (typeof value === 'number' && !forcePlainText) return value;
   var str = String(value);
   if (forcePlainText) {
-    // Sel sudah diset setNumberFormat('@') sebelum penulisan agar murni Plain Text tanpa apostrof tampil
     return str.replace(/^'+/, '');
   }
   if (/^[=+\-@\t\r]/.test(str)) {
@@ -1489,13 +1567,9 @@ function assertAdminCode_(code) {
   var settings = getSettingsMap_();
   var expected = String(settings.admin_access_code || '').trim();
   if (!expected || String(code || '').trim() !== expected) {
-    throw new Error('Akses ditolak: kode admin tidak valid atau sesi telah berakhir.');
+    throw new Error('Kode masuk admin tidak cocok atau sesi telah berakhir.');
   }
 }
-
-/* ==========================================================================
- * HELPER: OPERASI DINAMIS GOOGLE SHEETS BERDASARKAN NAMA HEADER
- * ========================================================================== */
 
 function getSpreadsheet_() {
   if (SPREADSHEET_ID && String(SPREADSHEET_ID).trim() !== '') {
@@ -1503,7 +1577,7 @@ function getSpreadsheet_() {
   }
   var ss = SpreadsheetApp.getActiveSpreadsheet();
   if (!ss) {
-    throw new Error('Spreadsheet aktif tidak ditemukan. Pasang Code.gs di Extensions -> Apps Script pada Spreadsheet Anda.');
+    throw new Error('Lembar data belum terhubung.');
   }
   return ss;
 }
@@ -1512,7 +1586,7 @@ function getSheetOrThrow_(name) {
   var ss = getSpreadsheet_();
   var sheet = ss.getSheetByName(name);
   if (!sheet) {
-    throw new Error('Sheet "' + name + '" tidak ditemukan. Jalankan setupDatabase() di Apps Script.');
+    throw new Error('Tab "' + name + '" belum dibuat. Jalankan setupDatabase() terlebih dahulu.');
   }
   return sheet;
 }

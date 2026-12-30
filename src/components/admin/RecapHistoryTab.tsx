@@ -6,7 +6,9 @@ import type {
   ZoomEventSchema,
 } from '../../types/zoom';
 import { zoomApi } from '../../services/zoomApi';
-import { downloadCsvFile, formatDateTimeID } from '../../utils/zoomLink';
+import { downloadExcelWorkbook } from '../../utils/excel';
+import { formatDateTimeID } from '../../utils/zoomLink';
+import { SignalSyncLoader } from '../ui/LoadingEffects';
 
 interface RecapHistoryTabProps {
   adminCode: string;
@@ -27,9 +29,16 @@ export const RecapHistoryTab: React.FC<RecapHistoryTabProps> = ({
   const [registrations, setRegistrations] =
     React.useState<RegistrationRecord[]>(initialRegistrations);
   const [history, setHistory] = React.useState<JoinHistoryRecord[]>(initialHistory);
-  const [loading, setLoading] = React.useState(false);
+  const [refreshing, setRefreshing] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
   const [copiedId, setCopiedId] = React.useState<string | null>(null);
+
+  React.useEffect(() => {
+    if (!selectedEventId) {
+      setRegistrations(initialRegistrations);
+      setHistory(initialHistory);
+    }
+  }, [initialRegistrations, initialHistory, selectedEventId]);
 
   const eventTitleMap = React.useMemo(() => {
     const map: Record<string, string> = {};
@@ -40,7 +49,7 @@ export const RecapHistoryTab: React.FC<RecapHistoryTabProps> = ({
   }, [events]);
 
   const loadData = React.useCallback(async () => {
-    setLoading(true);
+    setRefreshing(true);
     setError(null);
     try {
       const [regs, hist] = await Promise.all([
@@ -50,9 +59,9 @@ export const RecapHistoryTab: React.FC<RecapHistoryTabProps> = ({
       setRegistrations(regs);
       setHistory(hist);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Gagal memuat data rekap.');
+      setError(err instanceof Error ? err.message : 'Belum dapat mengambil data terbaru.');
     } finally {
-      setLoading(false);
+      setRefreshing(false);
     }
   }, [adminCode, selectedEventId]);
 
@@ -78,10 +87,11 @@ export const RecapHistoryTab: React.FC<RecapHistoryTabProps> = ({
     if (!q) return history;
     return history.filter((h) => {
       const answersStr = Object.values(h.answers || {}).join(' ').toLowerCase();
+      const statusText = h.join_type === 'REJOIN_UPDATE' ? 'masuk ulang' : 'masuk pertama';
       return (
         h.wa_number.toLowerCase().includes(q) ||
         h.display_name.toLowerCase().includes(q) ||
-        h.join_type.toLowerCase().includes(q) ||
+        statusText.includes(q) ||
         answersStr.includes(q)
       );
     });
@@ -101,11 +111,11 @@ export const RecapHistoryTab: React.FC<RecapHistoryTabProps> = ({
       setCopiedId(id);
       window.setTimeout(() => setCopiedId(null), 1800);
     } catch {
-      // ignore clipboard errors
+      // abaikan
     }
   };
 
-  const handleExportCsv = () => {
+  const handleExportExcel = () => {
     const slug = selectedEventId || 'semua-agenda';
     const stamp = new Date().toISOString().slice(0, 10);
 
@@ -114,54 +124,60 @@ export const RecapHistoryTab: React.FC<RecapHistoryTabProps> = ({
         new Set(filteredRegistrations.flatMap((r) => Object.keys(r.answers || {})))
       );
       const headers = [
-        'registration_id',
-        'event_id',
-        'agenda',
-        'wa_number',
-        'display_name',
+        'Agenda',
+        'Nomor WhatsApp',
+        'Nama di Zoom',
         ...allKeys,
-        'join_count',
-        'first_join_at',
-        'last_join_at',
-        'last_join_type',
-        'zoom_url',
+        'Jumlah Masuk',
+        'Pertama Masuk',
+        'Terakhir Masuk',
+        'Status',
+        'Tautan Zoom',
       ];
       const rows = filteredRegistrations.map((r) => [
-        r.registration_id,
-        r.event_id,
         eventTitleMap[r.event_id] || r.event_id,
         r.wa_number,
         r.display_name,
         ...allKeys.map((k) => r.answers?.[k] || ''),
         r.join_count,
-        r.first_join_at,
-        r.last_join_at,
-        r.last_join_type,
+        formatDateTimeID(r.first_join_at),
+        formatDateTimeID(r.last_join_at),
+        r.last_join_type === 'REJOIN_UPDATE' ? 'Masuk Ulang' : 'Masuk Pertama',
         r.zoom_url,
       ]);
-      downloadCsvFile(`rekap-pendaftar-${slug}-${stamp}.csv`, headers, rows);
+      downloadExcelWorkbook(`rekap-kehadiran-${slug}-${stamp}.xlsx`, [
+        {
+          name: 'Rekap Kehadiran',
+          headers,
+          rows,
+          textColumnIndexes: [1],
+        },
+      ]);
     } else {
       const headers = [
-        'history_id',
-        'event_id',
-        'agenda',
-        'wa_number',
-        'join_type',
-        'display_name',
-        'joined_at',
-        'zoom_url',
+        'Waktu Masuk',
+        'Agenda',
+        'Nomor WhatsApp',
+        'Keterangan',
+        'Nama di Zoom',
+        'Tautan Zoom',
       ];
       const rows = filteredHistory.map((h) => [
-        h.history_id,
-        h.event_id,
+        formatDateTimeID(h.joined_at),
         eventTitleMap[h.event_id] || h.event_id,
         h.wa_number,
-        h.join_type,
+        h.join_type === 'REJOIN_UPDATE' ? 'Masuk Ulang' : 'Masuk Pertama',
         h.display_name,
-        h.joined_at,
         h.zoom_url,
       ]);
-      downloadCsvFile(`history-join-${slug}-${stamp}.csv`, headers, rows);
+      downloadExcelWorkbook(`riwayat-masuk-${slug}-${stamp}.xlsx`, [
+        {
+          name: 'Riwayat Masuk',
+          headers,
+          rows,
+          textColumnIndexes: [2],
+        },
+      ]);
     }
   };
 
@@ -170,10 +186,10 @@ export const RecapHistoryTab: React.FC<RecapHistoryTabProps> = ({
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
           <h2 className="text-lg font-bold text-slate-900 dark:text-slate-100">
-            Rekap Pendaftar &amp; History Join
+            Rekap Peserta &amp; Riwayat Masuk
           </h2>
           <p className="text-xs text-slate-500 dark:text-slate-400">
-            Pantau kehadiran per agenda, salin ulang link Zoom peserta, atau unduh laporan CSV.
+            Pantau kehadiran per agenda, salin ulang tautan Zoom peserta, atau unduh daftar langsung dalam format Microsoft Excel (.xlsx).
           </p>
         </div>
 
@@ -181,57 +197,62 @@ export const RecapHistoryTab: React.FC<RecapHistoryTabProps> = ({
           <button
             type="button"
             onClick={() => void loadData()}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200 transition-colors whitespace-nowrap"
+            disabled={refreshing}
+            className="btn-liquid btn-liquid-subtle inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold whitespace-nowrap disabled:opacity-60"
           >
-            <RefreshCw className={`w-3.5 h-3.5 shrink-0 ${loading ? 'animate-spin' : ''}`} />
-            <span>Segarkan</span>
+            {refreshing ? (
+              <SignalSyncLoader className="text-sky-600 dark:text-sky-400" />
+            ) : (
+              <RefreshCw className="w-3.5 h-3.5 shrink-0" />
+            )}
+            <span>{refreshing ? 'Memperbarui...' : 'Perbarui'}</span>
           </button>
 
           <button
             type="button"
-            onClick={handleExportCsv}
+            onClick={handleExportExcel}
             disabled={
               subTab === 'registrations'
                 ? filteredRegistrations.length === 0
                 : filteredHistory.length === 0
             }
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 disabled:opacity-50 text-white text-xs font-semibold transition-colors whitespace-nowrap"
+            className="btn-liquid btn-liquid-primary inline-flex items-center gap-1.5 px-4 py-2 rounded-xl disabled:opacity-50 text-xs font-semibold whitespace-nowrap"
           >
             <Download className="w-3.5 h-3.5 shrink-0" />
-            <span>Export CSV</span>
+            <span>Unduh Excel (.xlsx)</span>
           </button>
         </div>
       </div>
 
-      {/* 4-Column Analytics Summary Strip */}
+      {/* Ringkasan Angka Kehadiran */}
       <div className="grid grid-cols-2 lg:grid-cols-4 divide-y lg:divide-y-0 lg:divide-x divide-slate-200/80 dark:divide-slate-800 border border-slate-200/80 dark:border-slate-800 rounded-2xl bg-slate-50/70 dark:bg-slate-900/40 overflow-hidden">
         <div className="p-4 space-y-1">
-          <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Pendaftar Unik</p>
+          <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Peserta Terdaftar</p>
           <p className="text-2xl font-bold font-mono-tabular text-slate-900 dark:text-slate-50">
             {metrics.uniqueCount}
           </p>
         </div>
         <div className="p-4 space-y-1">
-          <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Total Klik Join</p>
+          <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Total Masuk Zoom</p>
           <p className="text-2xl font-bold font-mono-tabular text-sky-700 dark:text-sky-400">
             {metrics.totalJoins}
           </p>
         </div>
         <div className="p-4 space-y-1">
-          <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Join Pertama</p>
+          <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Masuk Pertama</p>
           <p className="text-2xl font-bold font-mono-tabular text-emerald-700 dark:text-emerald-400">
             {metrics.firstJoins}
           </p>
         </div>
         <div className="p-4 space-y-1">
-          <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Gabung Ulang</p>
+          <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Masuk Ulang</p>
           <p className="text-2xl font-bold font-mono-tabular text-amber-700 dark:text-amber-400">
             {metrics.rejoins}
           </p>
         </div>
       </div>
 
-      {/* Sub-tab & Filters */}
+      {/* Pilihan Tampilan & Pencarian */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
         <div className="inline-flex items-center p-1 rounded-xl bg-slate-100 dark:bg-slate-800/80 self-start">
           <button
@@ -243,7 +264,7 @@ export const RecapHistoryTab: React.FC<RecapHistoryTabProps> = ({
                 : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
             }`}
           >
-            Rekap Pendaftar ({filteredRegistrations.length})
+            Rekap Peserta ({filteredRegistrations.length})
           </button>
           <button
             type="button"
@@ -254,7 +275,7 @@ export const RecapHistoryTab: React.FC<RecapHistoryTabProps> = ({
                 : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
             }`}
           >
-            History Join ({filteredHistory.length})
+            Riwayat Masuk ({filteredHistory.length})
           </button>
         </div>
 
@@ -280,7 +301,7 @@ export const RecapHistoryTab: React.FC<RecapHistoryTabProps> = ({
               type="text"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Cari WA, nama tampilan..."
+              placeholder="Cari nomor WA atau nama..."
               className="glass-input w-full h-10 pl-9 pr-3.5 rounded-xl text-xs text-slate-900 dark:text-slate-100"
             />
           </div>
@@ -293,31 +314,25 @@ export const RecapHistoryTab: React.FC<RecapHistoryTabProps> = ({
         </div>
       )}
 
-      {/* Table */}
+      {/* Tabel Data */}
       <div className="overflow-x-auto border border-slate-200/80 dark:border-slate-800 rounded-2xl">
         {subTab === 'registrations' ? (
           <table className="w-full text-left border-collapse">
             <thead>
               <tr className="border-b border-slate-200/80 dark:border-slate-800 bg-slate-100/70 dark:bg-slate-800/60 text-xs font-semibold text-slate-600 dark:text-slate-300">
                 <th className="py-3 px-4 whitespace-nowrap">Nomor WA</th>
-                <th className="py-3 px-4 whitespace-nowrap">Nama Tampilan Zoom</th>
-                <th className="py-3 px-4 whitespace-nowrap">Agenda &amp; Detail</th>
-                <th className="py-3 px-4 text-right whitespace-nowrap">Join</th>
-                <th className="py-3 px-4 whitespace-nowrap">Terakhir Gabung</th>
+                <th className="py-3 px-4 whitespace-nowrap">Nama di Zoom</th>
+                <th className="py-3 px-4 whitespace-nowrap">Agenda &amp; Rincian</th>
+                <th className="py-3 px-4 text-right whitespace-nowrap">Masuk</th>
+                <th className="py-3 px-4 whitespace-nowrap">Terakhir Masuk</th>
                 <th className="py-3 px-4 text-right whitespace-nowrap">Tindakan</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200/70 dark:divide-slate-800/80 text-xs">
-              {loading ? (
-                <tr>
-                  <td colSpan={6} className="py-8 text-center text-slate-500">
-                    Memuat rekap pendaftar...
-                  </td>
-                </tr>
-              ) : filteredRegistrations.length === 0 ? (
+              {filteredRegistrations.length === 0 ? (
                 <tr>
                   <td colSpan={6} className="py-8 text-center text-slate-500 dark:text-slate-400">
-                    Belum ada data pendaftar pada filter ini.
+                    Belum ada peserta yang tercatat pada pilihan ini.
                   </td>
                 </tr>
               ) : (
@@ -339,7 +354,7 @@ export const RecapHistoryTab: React.FC<RecapHistoryTabProps> = ({
                       <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
                         {Object.entries(reg.answers || {})
                           .filter(([, v]) => Boolean(v))
-                          .map(([k, v]) => `${k}: ${v}`)
+                          .map(([, v]) => v)
                           .join(' · ') || '—'}
                       </div>
                     </td>
@@ -353,7 +368,7 @@ export const RecapHistoryTab: React.FC<RecapHistoryTabProps> = ({
                       <button
                         type="button"
                         onClick={() => void handleCopyText(reg.registration_id, reg.zoom_url)}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200 transition-colors whitespace-nowrap"
+                        className="btn-liquid btn-liquid-subtle inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap"
                       >
                         {copiedId === reg.registration_id ? (
                           <>
@@ -363,7 +378,7 @@ export const RecapHistoryTab: React.FC<RecapHistoryTabProps> = ({
                         ) : (
                           <>
                             <Copy className="w-3.5 h-3.5 shrink-0" />
-                            <span>Salin Link Zoom</span>
+                            <span>Salin Tautan</span>
                           </>
                         )}
                       </button>
@@ -377,25 +392,19 @@ export const RecapHistoryTab: React.FC<RecapHistoryTabProps> = ({
           <table className="w-full text-left border-collapse">
             <thead>
               <tr className="border-b border-slate-200/80 dark:border-slate-800 bg-slate-100/70 dark:bg-slate-800/60 text-xs font-semibold text-slate-600 dark:text-slate-300">
-                <th className="py-3 px-4 whitespace-nowrap">Waktu Join</th>
+                <th className="py-3 px-4 whitespace-nowrap">Waktu Masuk</th>
                 <th className="py-3 px-4 whitespace-nowrap">Nomor WA</th>
-                <th className="py-3 px-4 whitespace-nowrap">Jenis Aktivitas</th>
-                <th className="py-3 px-4 whitespace-nowrap">Nama Tampilan</th>
+                <th className="py-3 px-4 whitespace-nowrap">Keterangan</th>
+                <th className="py-3 px-4 whitespace-nowrap">Nama di Zoom</th>
                 <th className="py-3 px-4 whitespace-nowrap">Agenda</th>
-                <th className="py-3 px-4 text-right whitespace-nowrap">Link Zoom</th>
+                <th className="py-3 px-4 text-right whitespace-nowrap">Tautan Zoom</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200/70 dark:divide-slate-800/80 text-xs">
-              {loading ? (
-                <tr>
-                  <td colSpan={6} className="py-8 text-center text-slate-500">
-                    Memuat history join...
-                  </td>
-                </tr>
-              ) : filteredHistory.length === 0 ? (
+              {filteredHistory.length === 0 ? (
                 <tr>
                   <td colSpan={6} className="py-8 text-center text-slate-500 dark:text-slate-400">
-                    Belum ada log history join tercatat.
+                    Belum ada riwayat masuk yang tercatat.
                   </td>
                 </tr>
               ) : (
@@ -414,11 +423,11 @@ export const RecapHistoryTab: React.FC<RecapHistoryTabProps> = ({
                       <span
                         className={
                           item.join_type === 'REJOIN_UPDATE'
-                            ? 'font-mono-tabular font-semibold text-amber-700 dark:text-amber-400'
-                            : 'font-mono-tabular font-semibold text-emerald-700 dark:text-emerald-400'
+                            ? 'font-semibold text-amber-700 dark:text-amber-400'
+                            : 'font-semibold text-emerald-700 dark:text-emerald-400'
                         }
                       >
-                        {item.join_type}
+                        {item.join_type === 'REJOIN_UPDATE' ? 'Masuk Ulang' : 'Masuk Pertama'}
                       </span>
                     </td>
                     <td className="py-3 px-4 font-medium text-slate-800 dark:text-slate-100">
@@ -431,7 +440,7 @@ export const RecapHistoryTab: React.FC<RecapHistoryTabProps> = ({
                       <button
                         type="button"
                         onClick={() => void handleCopyText(item.history_id, item.zoom_url)}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200 transition-colors whitespace-nowrap"
+                        className="btn-liquid btn-liquid-subtle inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap"
                       >
                         {copiedId === item.history_id ? (
                           <>
@@ -441,7 +450,7 @@ export const RecapHistoryTab: React.FC<RecapHistoryTabProps> = ({
                         ) : (
                           <>
                             <Copy className="w-3.5 h-3.5 shrink-0" />
-                            <span>Salin Link</span>
+                            <span>Salin Tautan</span>
                           </>
                         )}
                       </button>

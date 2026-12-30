@@ -1,6 +1,7 @@
 import React from 'react';
-import { CheckCircle2, Loader2, AlertCircle } from 'lucide-react';
+import { CheckCircle2, AlertCircle } from 'lucide-react';
 import { sanitizeWhatsAppInput, validateWhatsAppNumber } from '../utils/whatsapp';
+import { SignalSyncLoader } from './ui/LoadingEffects';
 
 interface WhatsAppInputProps {
   id: string;
@@ -27,16 +28,17 @@ export const WhatsAppInput: React.FC<WhatsAppInputProps> = ({
   required = true,
   disabled = false,
   loading = false,
-  helperText = 'Format angka murni 628... (tanpa +, spasi, atau strip). Ketik 08... akan otomatis diubah menjadi 628...',
+  helperText = 'Masukkan angka saja (contoh: 081234567890). Awalan 08 otomatis diubah menjadi 628.',
   statusNote,
   statusVariant = 'neutral',
   externalError,
-  placeholder = 'Contoh: 6281234567890',
+  placeholder = 'Contoh: 081234567890 atau 6281234567890',
 }) => {
   const [touched, setTouched] = React.useState(false);
 
   const validation = validateWhatsAppNumber(value);
-  const showError = externalError || (touched && value.length > 0 && !validation.valid ? validation.error : null);
+  const showError =
+    externalError || (touched && value.length > 0 && !validation.valid ? validation.error : null);
 
   const handleChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const clean = sanitizeWhatsAppInput(e.target.value);
@@ -88,7 +90,7 @@ export const WhatsAppInput: React.FC<WhatsAppInputProps> = ({
           {required && <span className="text-red-500 ml-1">*</span>}
         </label>
         <span className="text-xs font-mono-tabular text-slate-500 dark:text-slate-400">
-          {value.length > 0 ? `${value.length} digit` : 'Format 628...'}
+          {value.length > 0 ? `${value.length} angka` : 'Diawali 628'}
         </span>
       </div>
 
@@ -118,7 +120,7 @@ export const WhatsAppInput: React.FC<WhatsAppInputProps> = ({
 
         <div className="absolute right-3.5 top-1/2 -translate-y-1/2 flex items-center pointer-events-none">
           {loading ? (
-            <Loader2 className="w-4 h-4 text-sky-600 dark:text-sky-400 animate-spin" />
+            <SignalSyncLoader className="text-sky-600 dark:text-sky-400" />
           ) : showError ? (
             <AlertCircle className="w-4 h-4 text-red-500 dark:text-red-400" />
           ) : validation.valid ? (

@@ -1,6 +1,7 @@
 import type {
   AdminBootstrapResult,
   AppPublicSettings,
+  BulkImportParticipantsResult,
   DependentOptionsMap,
   JoinHistoryRecord,
   LookupParticipantResult,
@@ -10,7 +11,7 @@ import type {
   SubmitRegistrationResult,
   ZoomEventSchema,
 } from '../types/zoom';
-import { validateWhatsAppNumber } from '../utils/whatsapp';
+import { sanitizeWhatsAppInput, validateWhatsAppNumber } from '../utils/whatsapp';
 import {
   buildTelkomselZoomUrl,
   parseOptionEntry,
@@ -46,7 +47,7 @@ function createInitialDatabase(): SandboxDatabase {
         event_id: 'EVT-RAKERNAS-2026',
         title: 'Rapat Koordinasi Nasional & Konsolidasi Wilayah',
         description:
-          'Rapat koordinasi resmi pengurus DPP, DPW, dan DPD seluruh Indonesia. Masukkan nomor WhatsApp Anda di atas untuk pengisian otomatis.',
+          'Rapat koordinasi resmi pengurus DPP, DPW, dan DPD seluruh Indonesia. Masukkan nomor WhatsApp Anda terlebih dahulu agar data terisi otomatis.',
         schedule_text: 'Kamis, 15 Januari 2026 · 09:00 – 12:00 WIB',
         zoom_base_url: 'https://telkomsel.zoom.us/j/93256699072',
         zoom_pwd: 'HQxlO6ku9T4vWgLpo8vMQrJH08UYLo.1',
@@ -66,6 +67,7 @@ function createInitialDatabase(): SandboxDatabase {
             placeholder: 'Contoh: M Hatta',
             options: [],
             parent_field_key: '',
+            auto_uppercase: false,
           },
           {
             field_id: 'FLD-002',
@@ -78,6 +80,7 @@ function createInitialDatabase(): SandboxDatabase {
             placeholder: 'Pilih DPP, DPW, atau DPD',
             options: ['DPP', 'DPW', 'DPD'],
             parent_field_key: '',
+            auto_uppercase: false,
           },
           {
             field_id: 'FLD-003',
@@ -90,6 +93,7 @@ function createInitialDatabase(): SandboxDatabase {
             placeholder: 'Ketik untuk mencari wilayah atau bidang...',
             options: [],
             parent_field_key: 'unit',
+            auto_uppercase: false,
           },
           {
             field_id: 'FLD-004',
@@ -102,6 +106,7 @@ function createInitialDatabase(): SandboxDatabase {
             placeholder: 'Contoh: Ketua, Sekretaris, Koordinator',
             options: [],
             parent_field_key: '',
+            auto_uppercase: false,
           },
         ],
         dependent_options: {
@@ -176,7 +181,7 @@ function createInitialDatabase(): SandboxDatabase {
         event_id: 'EVT-WEBINAR-DIGITAL',
         title: 'Klinik Transformasi Digital & Manajemen Data Anggota',
         description:
-          'Sesi praktik implementasi alur registrasi cepat dan pelaporan terpadu untuk admin dan koordinator divisi.',
+          'Sesi praktik pendaftaran cepat dan pelaporan terpadu untuk pengurus dan koordinator divisi.',
         schedule_text: 'Selasa, 20 Januari 2026 · 14:00 – 16:00 WIB',
         zoom_base_url: 'https://telkomsel.zoom.us/j/91288345001',
         zoom_pwd: 'Dig2026Meet',
@@ -196,6 +201,7 @@ function createInitialDatabase(): SandboxDatabase {
             placeholder: 'Masukkan nama lengkap Anda',
             options: [],
             parent_field_key: '',
+            auto_uppercase: false,
           },
           {
             field_id: 'FLD-102',
@@ -215,6 +221,7 @@ function createInitialDatabase(): SandboxDatabase {
               'Tim Administrasi Wilayah',
             ],
             parent_field_key: '',
+            auto_uppercase: false,
           },
           {
             field_id: 'FLD-103',
@@ -227,6 +234,7 @@ function createInitialDatabase(): SandboxDatabase {
             placeholder: 'Pilih peran Anda',
             options: ['Koordinator', 'Operator Zoom', 'Admin Data', 'Peserta Umum'],
             parent_field_key: '',
+            auto_uppercase: false,
           },
         ],
         dependent_options: {},
@@ -327,7 +335,7 @@ export const localSandbox = {
   verifyAdmin(accessCode: string): { ok: boolean; verified: boolean; organization_name: string } {
     const db = loadDb();
     if (accessCode.trim() !== db.settings.admin_access_code) {
-      throw new Error('Kode akses admin tidak sesuai.');
+      throw new Error('Kode masuk admin tidak sesuai. Silakan periksa kembali.');
     }
     return {
       ok: true,
@@ -357,7 +365,7 @@ export const localSandbox = {
 
   lookupParticipant(waNumber: string, eventId: string): LookupParticipantResult {
     const check = validateWhatsAppNumber(waNumber);
-    if (!check.valid) throw new Error(check.error || 'Nomor WhatsApp tidak valid.');
+    if (!check.valid) throw new Error(check.error || 'Nomor WhatsApp belum sesuai.');
 
     const db = loadDb();
     const eventReg =
@@ -431,11 +439,11 @@ export const localSandbox = {
     answers: Record<string, string>;
   }): SubmitRegistrationResult {
     const check = validateWhatsAppNumber(payload.wa_number);
-    if (!check.valid) throw new Error(check.error || 'Nomor WhatsApp tidak valid.');
+    if (!check.valid) throw new Error(check.error || 'Nomor WhatsApp belum sesuai.');
 
     const db = loadDb();
     const event = db.events.find((e) => e.event_id === payload.event_id);
-    if (!event) throw new Error('Agenda tidak ditemukan.');
+    if (!event) throw new Error('Agenda pertemuan tidak ditemukan.');
     if (!event.is_active) throw new Error('Pendaftaran untuk agenda ini sedang ditutup.');
 
     const cleanAnswers: Record<string, string> = {};
@@ -443,8 +451,11 @@ export const localSandbox = {
 
     for (const field of event.fields) {
       let strVal = (payload.answers[field.field_key] || '').trim();
+      if (field.auto_uppercase && field.field_type === 'text' && strVal) {
+        strVal = strVal.toUpperCase();
+      }
       if (field.required && !strVal) {
-        throw new Error(`Kolom "${field.label}" wajib diisi.`);
+        throw new Error(`Isian "${field.label}" wajib dilengkapi.`);
       }
 
       let zoomVal = strVal;
@@ -461,7 +472,7 @@ export const localSandbox = {
           );
           if (!matched) {
             throw new Error(
-              `Pilihan "${strVal}" pada kolom "${field.label}" tidak sesuai dengan "${parentVal}".`
+              `Pilihan "${strVal}" pada "${field.label}" tidak cocok dengan "${parentVal}".`
             );
           }
           strVal = matched.label;
@@ -559,15 +570,16 @@ export const localSandbox = {
 
   saveEvent(eventInput: ZoomEventSchema): ZoomEventSchema {
     const db = loadDb();
-    const cleanId = (eventInput.event_id || '')
-      .trim()
-      .replace(/[^A-Za-z0-9_-]/g, '')
-      .toUpperCase() || `EVT-${Date.now().toString().slice(-6)}`;
+    const cleanId =
+      (eventInput.event_id || '')
+        .trim()
+        .replace(/[^A-Za-z0-9_-]/g, '')
+        .toUpperCase() || `EVT-${Date.now().toString().slice(-6)}`;
 
     if (!eventInput.title.trim()) throw new Error('Judul agenda wajib diisi.');
-    if (!eventInput.zoom_base_url.trim()) throw new Error('Zoom Base URL wajib diisi.');
-    if (!eventInput.rename_template.trim()) throw new Error('Template Auto-Rename wajib diisi.');
-    if (!eventInput.fields.length) throw new Error('Minimal harus ada 1 pertanyaan form.');
+    if (!eventInput.zoom_base_url.trim()) throw new Error('Tautan ruang Zoom wajib diisi.');
+    if (!eventInput.rename_template.trim()) throw new Error('Format nama Zoom wajib diisi.');
+    if (!eventInput.fields.length) throw new Error('Minimal harus ada 1 pertanyaan.');
 
     const now = new Date().toISOString();
     const cleanDeps: DependentOptionsMap = {};
@@ -598,6 +610,7 @@ export const localSandbox = {
         event_id: cleanId,
         field_key: f.field_key.trim().toLowerCase().replace(/[^a-z0-9_]/g, '_'),
         sort_order: idx + 1,
+        auto_uppercase: Boolean(f.auto_uppercase),
       })),
       dependent_options: cleanDeps,
     };
@@ -639,7 +652,7 @@ export const localSandbox = {
     participant: Omit<ParticipantRecord, 'created_at' | 'updated_at'>
   ): ParticipantRecord {
     const check = validateWhatsAppNumber(participant.wa_number);
-    if (!check.valid) throw new Error(check.error || 'Nomor WhatsApp tidak valid.');
+    if (!check.valid) throw new Error(check.error || 'Nomor WhatsApp belum sesuai.');
     if (!participant.full_name.trim()) throw new Error('Nama lengkap peserta wajib diisi.');
 
     const db = loadDb();
@@ -665,6 +678,58 @@ export const localSandbox = {
 
     saveDb(db);
     return record;
+  },
+
+  bulkSaveParticipants(
+    items: Array<Omit<ParticipantRecord, 'created_at' | 'updated_at'>>
+  ): BulkImportParticipantsResult {
+    const db = loadDb();
+    const now = new Date().toISOString();
+    let inserted = 0;
+    let updated = 0;
+    let skipped = 0;
+
+    for (const raw of items) {
+      const cleanWa = sanitizeWhatsAppInput(raw.wa_number || '');
+      const check = validateWhatsAppNumber(cleanWa);
+      const name = String(raw.full_name || '').trim();
+      if (!check.valid || !name) {
+        skipped++;
+        continue;
+      }
+
+      const idx = db.participants.findIndex((p) => p.wa_number === cleanWa);
+      if (idx >= 0) {
+        const existing = db.participants[idx];
+        db.participants[idx] = {
+          ...existing,
+          full_name: name || existing.full_name,
+          default_unit: (raw.default_unit || '').trim() || existing.default_unit,
+          default_region: (raw.default_region || '').trim() || existing.default_region,
+          default_role: (raw.default_role || '').trim() || existing.default_role,
+          extra_fields: { ...(existing.extra_fields || {}), ...(raw.extra_fields || {}) },
+          notes: (raw.notes || '').trim() || existing.notes,
+          updated_at: now,
+        };
+        updated++;
+      } else {
+        db.participants.unshift({
+          wa_number: cleanWa,
+          full_name: name,
+          default_unit: (raw.default_unit || '').trim(),
+          default_region: (raw.default_region || '').trim(),
+          default_role: (raw.default_role || '').trim(),
+          extra_fields: raw.extra_fields || {},
+          notes: (raw.notes || '').trim(),
+          created_at: now,
+          updated_at: now,
+        });
+        inserted++;
+      }
+    }
+
+    saveDb(db);
+    return { ok: true, inserted, updated, skipped };
   },
 
   deleteParticipant(waNumber: string): void {
@@ -699,7 +764,7 @@ export const localSandbox = {
     }
     if (settings.admin_access_code?.trim()) {
       if (settings.admin_access_code.trim().length < 4) {
-        throw new Error('Kode akses admin minimal 4 karakter.');
+        throw new Error('Kode masuk admin minimal 4 huruf atau angka.');
       }
       db.settings.admin_access_code = settings.admin_access_code.trim();
     }

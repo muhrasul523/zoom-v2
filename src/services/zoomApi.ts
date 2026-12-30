@@ -1,6 +1,7 @@
 import type {
   AdminBootstrapResult,
   AppPublicSettings,
+  BulkImportParticipantsResult,
   JoinHistoryRecord,
   LookupParticipantResult,
   ParticipantRecord,
@@ -13,6 +14,12 @@ import { localSandbox } from './localSandbox';
 
 const GAS_URL_STORAGE_KEY = 'ruangzoom_gas_url';
 const ADMIN_SESSION_KEY = 'ruangzoom_admin_session';
+const PUBLIC_CACHE_KEY = 'ruangzoom_cache_public_v2';
+const ADMIN_CACHE_KEY = 'ruangzoom_cache_admin_v2';
+
+// Penyimpanan sementara pencarian WA di memori agar perpindahan ke Langkah 2 langsung terbuka tanpa tunggu
+const lookupPromiseCache = new Map<string, Promise<LookupParticipantResult>>();
+const lookupValueCache = new Map<string, LookupParticipantResult>();
 
 export interface AdminSession {
   adminCode: string;
@@ -24,7 +31,7 @@ export function getGasWebAppUrl(): string {
     const override = localStorage.getItem(GAS_URL_STORAGE_KEY);
     if (override && override.trim()) return override.trim();
   } catch {
-    // ignore storage errors
+    // abaikan jika penyimpanan peramban dibatasi
   }
   const envUrl = import.meta.env.VITE_GAS_WEB_APP_URL || import.meta.env.VITE_GAS_WEBAPP_URL;
   return typeof envUrl === 'string' ? envUrl.trim() : '';
@@ -36,6 +43,18 @@ export function setGasWebAppUrl(url: string): void {
     localStorage.removeItem(GAS_URL_STORAGE_KEY);
   } else {
     localStorage.setItem(GAS_URL_STORAGE_KEY, clean);
+  }
+  clearRuntimeCaches();
+}
+
+export function clearRuntimeCaches(): void {
+  lookupPromiseCache.clear();
+  lookupValueCache.clear();
+  try {
+    localStorage.removeItem(PUBLIC_CACHE_KEY);
+    localStorage.removeItem(ADMIN_CACHE_KEY);
+  } catch {
+    // abaikan
   }
 }
 
@@ -67,6 +86,50 @@ export function clearAdminSession(): void {
   localStorage.removeItem(ADMIN_SESSION_KEY);
 }
 
+export function getCachedPublicBootstrap(): PublicBootstrapResult | null {
+  try {
+    if (!isLiveBackendConfigured()) {
+      return localSandbox.getPublicBootstrap('');
+    }
+    const raw = localStorage.getItem(PUBLIC_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as PublicBootstrapResult;
+    return parsed && Array.isArray(parsed.events) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+export function setCachedPublicBootstrap(data: PublicBootstrapResult): void {
+  try {
+    localStorage.setItem(PUBLIC_CACHE_KEY, JSON.stringify(data));
+  } catch {
+    // abaikan
+  }
+}
+
+export function getCachedAdminBootstrap(): AdminBootstrapResult | null {
+  try {
+    if (!isLiveBackendConfigured()) {
+      return localSandbox.getAdminBootstrap();
+    }
+    const raw = localStorage.getItem(ADMIN_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as AdminBootstrapResult;
+    return parsed && Array.isArray(parsed.events) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+export function setCachedAdminBootstrap(data: AdminBootstrapResult): void {
+  try {
+    localStorage.setItem(ADMIN_CACHE_KEY, JSON.stringify(data));
+  } catch {
+    // abaikan
+  }
+}
+
 interface FlatApiBase {
   ok: boolean;
   error?: string | null;
@@ -81,57 +144,81 @@ async function gasGet<T extends FlatApiBase>(params: Record<string, string>): Pr
     }
   });
 
-  const res = await fetch(url.toString(), {
-    method: 'GET',
-    redirect: 'follow',
-  });
+  let res: Response;
+  try {
+    res = await fetch(url.toString(), {
+      method: 'GET',
+      redirect: 'follow',
+    });
+  } catch {
+    throw new Error('Belum dapat terhubung. Pastikan internet Anda aktif lalu coba lagi.');
+  }
 
   if (!res.ok) {
-    throw new Error(`Gagal menghubungi server Apps Script (HTTP ${res.status}).`);
+    throw new Error('Koneksi sedang sibuk. Silakan coba beberapa saat lagi.');
   }
 
   const data = (await res.json()) as T;
   if (!data.ok) {
-    throw new Error(data.error || 'Terjadi kesalahan saat memuat data dari Google Sheets.');
+    throw new Error(data.error || 'Data belum dapat diambil saat ini. Silakan coba lagi.');
   }
   return data;
 }
 
 /**
- * Menggunakan Content-Type: text/plain;charset=utf-8 agar Google Apps Script Web App
- * tidak terblokir CORS preflight OPTIONS.
+ * Mengirim data dengan text/plain agar lancar di peramban tanpa hambatan izin.
  */
 async function gasPost<T extends FlatApiBase>(payload: Record<string, unknown>): Promise<T> {
   const baseUrl = getGasWebAppUrl();
-  const res = await fetch(baseUrl, {
-    method: 'POST',
-    redirect: 'follow',
-    headers: {
-      'Content-Type': 'text/plain;charset=utf-8',
-    },
-    body: JSON.stringify(payload),
-  });
+  let res: Response;
+  try {
+    res = await fetch(baseUrl, {
+      method: 'POST',
+      redirect: 'follow',
+      headers: {
+        'Content-Type': 'text/plain;charset=utf-8',
+      },
+      body: JSON.stringify(payload),
+    });
+  } catch {
+    throw new Error('Belum dapat mengirim data. Pastikan internet Anda aktif lalu coba lagi.');
+  }
 
   if (!res.ok) {
-    throw new Error(`Gagal mengirim data ke Apps Script (HTTP ${res.status}).`);
+    throw new Error('Koneksi sedang sibuk. Silakan coba beberapa saat lagi.');
   }
 
   const data = (await res.json()) as T;
   if (!data.ok) {
-    throw new Error(data.error || 'Operasi ke Google Sheets gagal diproses.');
+    throw new Error(data.error || 'Permintaan belum dapat diproses saat ini. Silakan coba lagi.');
   }
   return data;
+}
+
+function makeLookupCacheKey(waNumber: string, eventId: string): string {
+  return `${eventId}::${waNumber}`;
 }
 
 export const zoomApi = {
   async testConnection(
     targetUrl: string
   ): Promise<{ ok: boolean; service?: string; app_title?: string; organization_name?: string }> {
-    const url = new URL(targetUrl.trim());
+    let url: URL;
+    try {
+      url = new URL(targetUrl.trim());
+    } catch {
+      throw new Error('Format tautan belum tepat. Pastikan diawali https://');
+    }
     url.searchParams.set('action', 'ping');
-    const res = await fetch(url.toString(), { method: 'GET', redirect: 'follow' });
+
+    let res: Response;
+    try {
+      res = await fetch(url.toString(), { method: 'GET', redirect: 'follow' });
+    } catch {
+      throw new Error('Tautan belum dapat dihubungi. Periksa kembali tautan dan internet Anda.');
+    }
     if (!res.ok) {
-      throw new Error(`Respon server tidak valid (HTTP ${res.status}).`);
+      throw new Error('Tautan belum merespons dengan benar. Pastikan alamat tautan sudah tepat.');
     }
     const data = (await res.json()) as {
       ok: boolean;
@@ -141,7 +228,7 @@ export const zoomApi = {
       error?: string;
     };
     if (!data.ok) {
-      throw new Error(data.error || 'Gagal terhubung ke Google Apps Script.');
+      throw new Error(data.error || 'Tautan belum aktif. Periksa kembali pengaturannya.');
     }
     return data;
   },
@@ -150,24 +237,77 @@ export const zoomApi = {
     if (!isLiveBackendConfigured()) {
       return localSandbox.getPublicBootstrap(requestedEventId);
     }
-    return gasGet<PublicBootstrapResult>({
+    const res = await gasGet<PublicBootstrapResult>({
       action: 'getPublicBootstrap',
       event_id: requestedEventId,
     });
+    setCachedPublicBootstrap(res);
+    return res;
+  },
+
+  getInstantLookupResult(waNumber: string, eventId: string): LookupParticipantResult | null {
+    return lookupValueCache.get(makeLookupCacheKey(waNumber, eventId)) || null;
+  },
+
+  prefetchLookupParticipant(waNumber: string, eventId: string): void {
+    const key = makeLookupCacheKey(waNumber, eventId);
+    if (lookupValueCache.has(key) || lookupPromiseCache.has(key)) return;
+
+    const promise = this.lookupParticipant(waNumber, eventId)
+      .then((res) => {
+        lookupValueCache.set(key, res);
+        return res;
+      })
+      .catch((err) => {
+        lookupPromiseCache.delete(key);
+        throw err;
+      });
+
+    lookupPromiseCache.set(key, promise);
   },
 
   async lookupParticipant(
     waNumber: string,
     eventId: string
   ): Promise<LookupParticipantResult> {
-    if (!isLiveBackendConfigured()) {
-      return localSandbox.lookupParticipant(waNumber, eventId);
+    const key = makeLookupCacheKey(waNumber, eventId);
+    const cachedVal = lookupValueCache.get(key);
+    if (cachedVal) return cachedVal;
+
+    const inFlight = lookupPromiseCache.get(key);
+    if (inFlight) return inFlight;
+
+    const promise = (async () => {
+      const result = !isLiveBackendConfigured()
+        ? localSandbox.lookupParticipant(waNumber, eventId)
+        : await gasGet<LookupParticipantResult>({
+            action: 'lookupParticipant',
+            wa_number: waNumber,
+            event_id: eventId,
+          });
+      lookupValueCache.set(key, result);
+      return result;
+    })();
+
+    lookupPromiseCache.set(key, promise);
+    try {
+      return await promise;
+    } finally {
+      lookupPromiseCache.delete(key);
     }
-    return gasGet<LookupParticipantResult>({
-      action: 'lookupParticipant',
-      wa_number: waNumber,
-      event_id: eventId,
-    });
+  },
+
+  invalidateLookupForWa(waNumber: string): void {
+    for (const key of Array.from(lookupValueCache.keys())) {
+      if (key.endsWith(`::${waNumber}`)) {
+        lookupValueCache.delete(key);
+      }
+    }
+    for (const key of Array.from(lookupPromiseCache.keys())) {
+      if (key.endsWith(`::${waNumber}`)) {
+        lookupPromiseCache.delete(key);
+      }
+    }
   },
 
   async submitRegistration(payload: {
@@ -175,6 +315,7 @@ export const zoomApi = {
     wa_number: string;
     answers: Record<string, string>;
   }): Promise<SubmitRegistrationResult> {
+    this.invalidateLookupForWa(payload.wa_number);
     if (!isLiveBackendConfigured()) {
       return localSandbox.submitRegistration(payload);
     }
@@ -201,10 +342,12 @@ export const zoomApi = {
       localSandbox.verifyAdmin(adminCode);
       return localSandbox.getAdminBootstrap();
     }
-    return gasGet<AdminBootstrapResult>({
+    const res = await gasGet<AdminBootstrapResult>({
       action: 'adminBootstrap',
       admin_code: adminCode,
     });
+    setCachedAdminBootstrap(res);
+    return res;
   },
 
   async saveEvent(adminCode: string, event: ZoomEventSchema): Promise<ZoomEventSchema> {
@@ -274,6 +417,7 @@ export const zoomApi = {
     adminCode: string,
     participant: Omit<ParticipantRecord, 'created_at' | 'updated_at'>
   ): Promise<ParticipantRecord> {
+    this.invalidateLookupForWa(participant.wa_number);
     if (!isLiveBackendConfigured()) {
       localSandbox.verifyAdmin(adminCode);
       return localSandbox.saveParticipant(participant);
@@ -286,7 +430,25 @@ export const zoomApi = {
     return res.participant;
   },
 
+  async bulkSaveParticipants(
+    adminCode: string,
+    participants: Array<Omit<ParticipantRecord, 'created_at' | 'updated_at'>>
+  ): Promise<BulkImportParticipantsResult> {
+    lookupValueCache.clear();
+    lookupPromiseCache.clear();
+    if (!isLiveBackendConfigured()) {
+      localSandbox.verifyAdmin(adminCode);
+      return localSandbox.bulkSaveParticipants(participants);
+    }
+    return gasPost<BulkImportParticipantsResult>({
+      action: 'bulkSaveParticipants',
+      admin_code: adminCode,
+      participants,
+    });
+  },
+
   async deleteParticipant(adminCode: string, waNumber: string): Promise<void> {
+    this.invalidateLookupForWa(waNumber);
     if (!isLiveBackendConfigured()) {
       localSandbox.verifyAdmin(adminCode);
       localSandbox.deleteParticipant(waNumber);

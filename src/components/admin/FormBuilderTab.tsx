@@ -5,17 +5,16 @@ import {
   Check,
   Copy,
   Edit3,
+  HelpCircle,
   LayoutGrid,
   Layers,
   Link2,
   List,
-  Loader2,
   Plus,
   Power,
   Save,
   Trash2,
   Upload,
-  X,
 } from 'lucide-react';
 import type {
   DependentOptionsMap,
@@ -31,6 +30,8 @@ import {
   parseOptionEntry,
   renderDisplayName,
 } from '../../utils/zoomLink';
+import { DotsWaveLoader } from '../ui/LoadingEffects';
+import { NeumorphicToggle } from '../ui/NeumorphicToggle';
 
 interface FormBuilderTabProps {
   adminCode: string;
@@ -39,10 +40,38 @@ interface FormBuilderTabProps {
   onRefreshAll: () => Promise<void>;
 }
 
-function createEmptyEvent(): ZoomEventSchema {
-  const slug = `EVT-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}-${Math.floor(
-    100 + Math.random() * 900
-  )}`;
+/**
+ * Membuat kode tautan agenda dengan nomor urut 4 angka mulai dari 0001:
+ * contoh: EVT-20261230-0001, EVT-20261230-0002, dst.
+ */
+function generateSequentialEventId(existingEvents: ZoomEventSchema[]): string {
+  const today = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+  let maxSeq = 0;
+
+  existingEvents.forEach((ev) => {
+    const id = (ev.event_id || '').trim();
+    const datedMatch = id.match(/^EVT-\d{8}-(\d+)$/i);
+    if (datedMatch) {
+      const n = parseInt(datedMatch[1], 10);
+      if (Number.isFinite(n) && n > maxSeq) maxSeq = n;
+      return;
+    }
+    const trailingMatch = id.match(/-(\d{4})$/);
+    if (trailingMatch) {
+      const n = parseInt(trailingMatch[1], 10);
+      // Abaikan angka tahun seperti 2026 agar urutan tetap mulai dari 0001
+      if (Number.isFinite(n) && n < 1900 && n > maxSeq) {
+        maxSeq = n;
+      }
+    }
+  });
+
+  const nextSeq = String(maxSeq + 1).padStart(4, '0');
+  return `EVT-${today}-${nextSeq}`;
+}
+
+function createEmptyEvent(existingEvents: ZoomEventSchema[]): ZoomEventSchema {
+  const slug = generateSequentialEventId(existingEvents);
   return {
     event_id: slug,
     title: '',
@@ -50,7 +79,7 @@ function createEmptyEvent(): ZoomEventSchema {
     schedule_text: '',
     zoom_base_url: 'https://telkomsel.zoom.us/j/',
     zoom_pwd: '',
-    rename_template: '{{wilayah_daerah}} - {{nama}}',
+    rename_template: '{{nama}}',
     is_active: true,
     created_at: '',
     updated_at: '',
@@ -66,10 +95,24 @@ function createEmptyEvent(): ZoomEventSchema {
         placeholder: 'Contoh: M Hatta',
         options: [],
         parent_field_key: '',
+        auto_uppercase: false,
       },
     ],
     dependent_options: {},
   };
+}
+
+function slugifyFieldKey(text: string, fallback: string): string {
+  const clean = text
+    .toLowerCase()
+    .trim()
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '');
+  return clean || fallback;
+}
+
+function isChoiceFieldType(type: FieldType): boolean {
+  return type === 'radio' || type === 'select' || type === 'autosearch';
 }
 
 export const FormBuilderTab: React.FC<FormBuilderTabProps> = ({
@@ -89,11 +132,13 @@ export const FormBuilderTab: React.FC<FormBuilderTabProps> = ({
     null
   );
 
-  // Bulk import state for dependent options per field_key
+  const [activeParentTabByField, setActiveParentTabByField] = React.useState<
+    Record<string, string>
+  >({});
+  const [parentFilterByField, setParentFilterByField] = React.useState<Record<string, string>>({});
   const [bulkFieldKey, setBulkFieldKey] = React.useState<string | null>(null);
-  const [bulkParentValue, setBulkParentValue] = React.useState<string>('');
   const [bulkText, setBulkText] = React.useState<string>('');
-  const [bulkMode, setBulkMode] = React.useState<'single_parent' | 'pipe_format'>('single_parent');
+  const [manualCategoryInput, setManualCategoryInput] = React.useState<Record<string, string>>({});
 
   const regCountByEvent = React.useMemo(() => {
     const counts: Record<string, number> = {};
@@ -111,7 +156,7 @@ export const FormBuilderTab: React.FC<FormBuilderTabProps> = ({
       setCopiedEventId(eventId);
       window.setTimeout(() => setCopiedEventId(null), 2000);
     } catch {
-      // ignore clipboard errors
+      // abaikan
     }
   };
 
@@ -123,12 +168,12 @@ export const FormBuilderTab: React.FC<FormBuilderTabProps> = ({
       await onRefreshAll();
       setFeedback({
         type: 'success',
-        text: `Agenda "${ev.title}" berhasil ${!ev.is_active ? 'diaktifkan' : 'dinonaktifkan'}.`,
+        text: `Agenda "${ev.title}" berhasil ${!ev.is_active ? 'dibuka' : 'ditutup'}.`,
       });
     } catch (err) {
       setFeedback({
         type: 'error',
-        text: err instanceof Error ? err.message : 'Gagal mengubah status agenda.',
+        text: err instanceof Error ? err.message : 'Belum dapat mengubah status agenda.',
       });
     } finally {
       setTogglingId(null);
@@ -141,11 +186,11 @@ export const FormBuilderTab: React.FC<FormBuilderTabProps> = ({
     try {
       await zoomApi.deleteEvent(adminCode, eventId);
       await onRefreshAll();
-      setFeedback({ type: 'success', text: `Agenda "${eventId}" berhasil dihapus.` });
+      setFeedback({ type: 'success', text: 'Agenda berhasil dihapus.' });
     } catch (err) {
       setFeedback({
         type: 'error',
-        text: err instanceof Error ? err.message : 'Gagal menghapus agenda.',
+        text: err instanceof Error ? err.message : 'Belum dapat menghapus agenda.',
       });
     } finally {
       setDeletingId(null);
@@ -179,6 +224,7 @@ export const FormBuilderTab: React.FC<FormBuilderTabProps> = ({
       placeholder: '',
       options: [],
       parent_field_key: '',
+      auto_uppercase: false,
     };
     setEditingEvent({
       ...editingEvent,
@@ -191,11 +237,26 @@ export const FormBuilderTab: React.FC<FormBuilderTabProps> = ({
     const prevField = editingEvent.fields[idx];
     const nextFields = editingEvent.fields.map((f, i) => (i === idx ? { ...f, ...patch } : f));
 
-    let nextDeps: DependentOptionsMap = { ...editingEvent.dependent_options };
+    const nextDeps: DependentOptionsMap = { ...editingEvent.dependent_options };
     if (patch.field_key && patch.field_key !== prevField.field_key) {
       if (nextDeps[prevField.field_key]) {
         nextDeps[patch.field_key] = nextDeps[prevField.field_key];
         delete nextDeps[prevField.field_key];
+      }
+      for (let i = 0; i < nextFields.length; i++) {
+        if (nextFields[i].parent_field_key === prevField.field_key) {
+          nextFields[i] = { ...nextFields[i], parent_field_key: patch.field_key };
+        }
+      }
+    }
+
+    // Jika tipe pertanyaan diubah jadi teks/angka, lepas kaitan pertanyaan di bawahnya
+    if (patch.field_type && !isChoiceFieldType(patch.field_type)) {
+      const targetKey = nextFields[idx].field_key;
+      for (let i = 0; i < nextFields.length; i++) {
+        if (nextFields[i].parent_field_key === targetKey) {
+          nextFields[i] = { ...nextFields[i], parent_field_key: '' };
+        }
       }
     }
 
@@ -213,9 +274,22 @@ export const FormBuilderTab: React.FC<FormBuilderTabProps> = ({
     const copy = [...editingEvent.fields];
     const [moved] = copy.splice(idx, 1);
     copy.splice(target, 0, moved);
+
+    // Pastikan tidak ada pertanyaan yang mengikuti pertanyaan di bawahnya setelah dipindah urutan
+    const reordered = copy.map((f, i) => {
+      if (!f.parent_field_key) return { ...f, sort_order: i + 1 };
+      const parentIdx = copy.findIndex((p) => p.field_key === f.parent_field_key);
+      const validParent = parentIdx !== -1 && parentIdx < i && isChoiceFieldType(copy[parentIdx].field_type);
+      return {
+        ...f,
+        parent_field_key: validParent ? f.parent_field_key : '',
+        sort_order: i + 1,
+      };
+    });
+
     setEditingEvent({
       ...editingEvent,
-      fields: copy.map((f, i) => ({ ...f, sort_order: i + 1 })),
+      fields: reordered,
     });
   };
 
@@ -238,54 +312,60 @@ export const FormBuilderTab: React.FC<FormBuilderTabProps> = ({
     });
   };
 
-  const handleApplyBulkImport = (fieldKey: string) => {
+  const handleDependentTextareaChange = (
+    fieldKey: string,
+    parentValue: string,
+    rawMultiline: string
+  ) => {
+    if (!editingEvent || !parentValue) return;
+    const lines = rawMultiline === '' ? [] : rawMultiline.split('\n');
+    setEditingEvent({
+      ...editingEvent,
+      dependent_options: {
+        ...editingEvent.dependent_options,
+        [fieldKey]: {
+          ...(editingEvent.dependent_options[fieldKey] || {}),
+          [parentValue]: lines,
+        },
+      },
+    });
+  };
+
+  const handleApplyBulkMultiCategory = (fieldKey: string) => {
     if (!editingEvent || !bulkText.trim()) return;
     const lines = bulkText
       .split(/\r?\n/)
       .map((l) => l.trim())
       .filter(Boolean);
 
-    const nextDeps: DependentOptionsMap = {
-      ...editingEvent.dependent_options,
-      [fieldKey]: { ...(editingEvent.dependent_options[fieldKey] || {}) },
+    const nextFieldMap: Record<string, string[]> = {
+      ...(editingEvent.dependent_options[fieldKey] || {}),
     };
 
-    const appendOption = (parentVal: string, optVal: string) => {
-      const p = parentVal.trim();
-      const o = optVal.trim();
-      if (!p || !o) return;
-      const existing = nextDeps[fieldKey][p] || [];
-      if (!existing.some((x) => x.toLowerCase() === o.toLowerCase())) {
-        nextDeps[fieldKey][p] = [...existing, o];
+    lines.forEach((line) => {
+      let pVal = '';
+      let optVal = '';
+
+      const colonSepIdx = line.indexOf('::');
+      const tabSepIdx = line.indexOf('\t');
+      if (colonSepIdx !== -1) {
+        pVal = line.slice(0, colonSepIdx).trim();
+        optVal = line.slice(colonSepIdx + 2).trim();
+      } else if (tabSepIdx !== -1) {
+        // Mendukung tempel langsung 2 kolom dari Microsoft Excel (Kategori [TAB] Pilihan)
+        pVal = line.slice(0, tabSepIdx).trim();
+        optVal = line.slice(tabSepIdx + 1).trim();
+      } else {
+        return;
       }
-    };
 
-    if (bulkMode === 'pipe_format') {
-      lines.forEach((line) => {
-        const sepIdx = line.indexOf('::') !== -1 ? line.indexOf('::') : line.indexOf('|');
-        const sepLen = line.indexOf('::') !== -1 ? 2 : 1;
-        if (sepIdx === -1) return;
-        const pVal = line.slice(0, sepIdx).trim();
-        const optVal = line.slice(sepIdx + sepLen).trim();
-        appendOption(pVal, optVal);
-      });
-    } else {
-      const pVal = bulkParentValue.trim();
-      if (!pVal) return;
-      lines.forEach((optVal) => appendOption(pVal, optVal));
-    }
-
-    setEditingEvent({
-      ...editingEvent,
-      dependent_options: nextDeps,
+      if (!pVal || !optVal) return;
+      const existing = nextFieldMap[pVal] || [];
+      if (!existing.some((x) => x.trim().toLowerCase() === optVal.toLowerCase())) {
+        nextFieldMap[pVal] = [...existing, optVal];
+      }
     });
-    setBulkText('');
-  };
 
-  const handleClearParentDeps = (fieldKey: string, parentValue: string) => {
-    if (!editingEvent) return;
-    const nextFieldMap = { ...(editingEvent.dependent_options[fieldKey] || {}) };
-    delete nextFieldMap[parentValue];
     setEditingEvent({
       ...editingEvent,
       dependent_options: {
@@ -293,52 +373,150 @@ export const FormBuilderTab: React.FC<FormBuilderTabProps> = ({
         [fieldKey]: nextFieldMap,
       },
     });
+    setBulkText('');
+    setBulkFieldKey(null);
+  };
+
+  const handleAddManualParentCategory = (fieldKey: string) => {
+    const label = (manualCategoryInput[fieldKey] || '').trim();
+    if (!editingEvent || !label) return;
+    const existingMap = editingEvent.dependent_options[fieldKey] || {};
+    if (!existingMap[label]) {
+      setEditingEvent({
+        ...editingEvent,
+        dependent_options: {
+          ...editingEvent.dependent_options,
+          [fieldKey]: {
+            ...existingMap,
+            [label]: [],
+          },
+        },
+      });
+    }
+    setActiveParentTabByField((prev) => ({ ...prev, [fieldKey]: label }));
+    setManualCategoryInput((prev) => ({ ...prev, [fieldKey]: '' }));
   };
 
   const handleSaveEvent = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingEvent) return;
 
+    const cleanedFields: FormFieldSchema[] = editingEvent.fields.map((f, idx) => {
+      // Pastikan hanya boleh mengikuti pertanyaan di atasnya (bukan di bawahnya)
+      let validParentKey = '';
+      if (f.parent_field_key && isChoiceFieldType(f.field_type)) {
+        const parentIdx = editingEvent.fields.findIndex((p) => p.field_key === f.parent_field_key);
+        if (parentIdx !== -1 && parentIdx < idx && isChoiceFieldType(editingEvent.fields[parentIdx].field_type)) {
+          validParentKey = f.parent_field_key;
+        }
+      }
+
+      return {
+        ...f,
+        field_key: f.field_key.trim().toLowerCase().replace(/[^a-z0-9_]/g, '_') || `kolom_${idx + 1}`,
+        sort_order: idx + 1,
+        options: (f.options || []).map((o) => o.trim()).filter(Boolean),
+        parent_field_key: validParentKey,
+        auto_uppercase: f.field_type === 'text' ? Boolean(f.auto_uppercase) : false,
+      };
+    });
+
+    const cleanedDeps: DependentOptionsMap = {};
+    Object.entries(editingEvent.dependent_options || {}).forEach(([fKey, byParent]) => {
+      cleanedDeps[fKey] = {};
+      Object.entries(byParent || {}).forEach(([pVal, list]) => {
+        const cleanList = Array.from(
+          new Set((list || []).map((item) => item.trim()).filter(Boolean))
+        );
+        if (cleanList.length > 0) {
+          cleanedDeps[fKey][pVal] = cleanList;
+        }
+      });
+    });
+
+    const sanitizedEvent: ZoomEventSchema = {
+      ...editingEvent,
+      fields: cleanedFields,
+      dependent_options: cleanedDeps,
+    };
+
     setSaving(true);
     setFeedback(null);
     try {
-      await zoomApi.saveEvent(adminCode, editingEvent);
+      await zoomApi.saveEvent(adminCode, sanitizedEvent);
       await onRefreshAll();
       setEditingEvent(null);
       setFullZoomPaste('');
       setBulkFieldKey(null);
-      setFeedback({ type: 'success', text: 'Agenda dan skema form berhasil disimpan.' });
+      setFeedback({ type: 'success', text: 'Agenda dan daftar pertanyaan berhasil disimpan.' });
     } catch (err) {
       setFeedback({
         type: 'error',
-        text: err instanceof Error ? err.message : 'Gagal menyimpan agenda.',
+        text: err instanceof Error ? err.message : 'Belum dapat menyimpan agenda.',
       });
     } finally {
       setSaving(false);
     }
   };
 
-  const liveExampleZoomUrl = React.useMemo(() => {
+  const liveExampleZoomName = React.useMemo(() => {
     if (!editingEvent) return '';
     const sampleAnswers: Record<string, string> = {};
+    const sampleLabels: Record<string, string> = {};
+
     editingEvent.fields.forEach((f) => {
-      if (f.field_key === 'nama') sampleAnswers[f.field_key] = 'M Hatta';
-      else if (f.field_key === 'wilayah_daerah') sampleAnswers[f.field_key] = 'DPW Aceh';
-      else if (f.field_key === 'unit') sampleAnswers[f.field_key] = 'DPW';
-      else if (f.options.length > 0) sampleAnswers[f.field_key] = parseOptionEntry(f.options[0]).zoomValue;
-      else sampleAnswers[f.field_key] = f.label || f.field_key;
+      const cleanOpts = (f.options || []).map((s) => s.trim()).filter(Boolean);
+      let sampleLabel = '';
+      let sampleZoom = '';
+
+      if (f.field_key === 'nama') {
+        sampleLabel = 'M Hatta';
+        sampleZoom = 'M Hatta';
+      } else if (f.parent_field_key) {
+        const depMap = editingEvent.dependent_options?.[f.field_key] || {};
+        const parentLbl = sampleLabels[f.parent_field_key] || '';
+        const matchingKey =
+          Object.keys(depMap).find((k) => k.toLowerCase() === parentLbl.toLowerCase()) ||
+          Object.keys(depMap)[0] ||
+          '';
+        const depList = (matchingKey ? depMap[matchingKey] || [] : [])
+          .map((s) => s.trim())
+          .filter(Boolean);
+        if (depList.length > 0) {
+          const parsed = parseOptionEntry(depList[0]);
+          sampleLabel = parsed.label;
+          sampleZoom = parsed.zoomValue;
+        } else {
+          sampleLabel = f.label || f.field_key;
+          sampleZoom = sampleLabel;
+        }
+      } else if (cleanOpts.length > 0) {
+        const parsed = parseOptionEntry(cleanOpts[0]);
+        sampleLabel = parsed.label;
+        sampleZoom = parsed.zoomValue;
+      } else {
+        sampleLabel = f.label || f.field_key;
+        sampleZoom = sampleLabel;
+      }
+
+      if (f.field_type === 'text' && f.auto_uppercase) {
+        sampleLabel = sampleLabel.toUpperCase();
+        sampleZoom = sampleZoom.toUpperCase();
+      }
+      sampleLabels[f.field_key] = sampleLabel;
+      sampleAnswers[f.field_key] = sampleZoom;
     });
-    const exampleName = renderDisplayName(
-      editingEvent.rename_template,
-      sampleAnswers,
-      '6281234567890'
-    );
+    return renderDisplayName(editingEvent.rename_template, sampleAnswers, '6281234567890');
+  }, [editingEvent]);
+
+  const liveExampleZoomUrl = React.useMemo(() => {
+    if (!editingEvent || !liveExampleZoomName) return '';
     return buildTelkomselZoomUrl(
       editingEvent.zoom_base_url,
       editingEvent.zoom_pwd,
-      exampleName
+      liveExampleZoomName
     );
-  }, [editingEvent]);
+  }, [editingEvent, liveExampleZoomName]);
 
   if (editingEvent) {
     return (
@@ -346,10 +524,10 @@ export const FormBuilderTab: React.FC<FormBuilderTabProps> = ({
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-200 dark:border-slate-800 pb-4">
           <div>
             <h2 className="text-lg font-bold text-slate-900 dark:text-slate-100">
-              {editingEvent.created_at ? 'Edit Agenda & Form Builder' : 'Buat Agenda Baru'}
+              {editingEvent.created_at ? 'Ubah Agenda & Pertanyaan' : 'Buat Agenda Pertemuan Baru'}
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              Tempel link Zoom Telkomsel, atur template nama otomatis, dan susun pertanyaan dinamis sesuai kebutuhan agenda.
+              Tempel tautan Zoom, tentukan format nama peserta, lalu susun pertanyaan yang ingin diisi peserta.
             </p>
           </div>
           <div className="flex items-center gap-2 shrink-0">
@@ -360,21 +538,17 @@ export const FormBuilderTab: React.FC<FormBuilderTabProps> = ({
                 setFullZoomPaste('');
                 setBulkFieldKey(null);
               }}
-              className="px-4 py-2 rounded-xl text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors whitespace-nowrap"
+              className="btn-liquid btn-liquid-subtle px-4 py-2 text-xs font-semibold whitespace-nowrap"
             >
               Kembali
             </button>
             <button
               type="submit"
               disabled={saving}
-              className="inline-flex items-center gap-2 px-5 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 disabled:opacity-60 text-white text-xs font-semibold transition-colors whitespace-nowrap"
+              className="btn-liquid btn-liquid-primary inline-flex items-center gap-2 px-5 py-2 text-xs font-semibold disabled:opacity-65 whitespace-nowrap"
             >
-              {saving ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
-              ) : (
-                <Save className="w-3.5 h-3.5 shrink-0" />
-              )}
-              <span>Simpan Agenda</span>
+              {saving ? <DotsWaveLoader /> : <Save className="w-3.5 h-3.5 shrink-0" />}
+              <span>{saving ? 'Menyimpan' : 'Simpan Agenda'}</span>
             </button>
           </div>
         </div>
@@ -391,28 +565,9 @@ export const FormBuilderTab: React.FC<FormBuilderTabProps> = ({
           </div>
         )}
 
-        {/* Metadata & Auto-Extract Zoom Link */}
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          <div className="space-y-1.5">
-            <label className="block text-xs font-semibold text-slate-700 dark:text-slate-200">
-              ID Agenda (URL ?event=...) <span className="text-red-500">*</span>
-            </label>
-            <input
-              type="text"
-              required
-              value={editingEvent.event_id}
-              onChange={(e) =>
-                setEditingEvent({
-                  ...editingEvent,
-                  event_id: e.target.value.replace(/[^A-Za-z0-9_-]/g, '').toUpperCase(),
-                })
-              }
-              placeholder="EVT-RAKERNAS-2026"
-              className="glass-input w-full h-10 px-3.5 rounded-xl text-sm font-mono-tabular text-slate-900 dark:text-slate-100"
-            />
-          </div>
-
-          <div className="space-y-1.5">
+        {/* Informasi Dasar Agenda */}
+        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+          <div className="space-y-1.5 xl:col-span-2">
             <label className="block text-xs font-semibold text-slate-700 dark:text-slate-200">
               Judul Agenda <span className="text-red-500">*</span>
             </label>
@@ -428,6 +583,25 @@ export const FormBuilderTab: React.FC<FormBuilderTabProps> = ({
 
           <div className="space-y-1.5">
             <label className="block text-xs font-semibold text-slate-700 dark:text-slate-200">
+              Kode Tautan Agenda <span className="text-red-500">*</span>
+            </label>
+            <input
+              type="text"
+              required
+              value={editingEvent.event_id}
+              onChange={(e) =>
+                setEditingEvent({
+                  ...editingEvent,
+                  event_id: e.target.value.replace(/[^A-Za-z0-9_-]/g, '').toUpperCase(),
+                })
+              }
+              placeholder="EVT-20261230-0001"
+              className="glass-input w-full h-10 px-3.5 rounded-xl text-sm font-mono-tabular text-slate-900 dark:text-slate-100"
+            />
+          </div>
+
+          <div className="space-y-1.5 xl:col-span-2">
+            <label className="block text-xs font-semibold text-slate-700 dark:text-slate-200">
               Jadwal Pelaksanaan
             </label>
             <input
@@ -439,45 +613,40 @@ export const FormBuilderTab: React.FC<FormBuilderTabProps> = ({
             />
           </div>
 
-          <div className="space-y-1.5 flex flex-col justify-end">
-            <label className="inline-flex items-center gap-2.5 h-10 cursor-pointer select-none">
-              <input
-                type="checkbox"
-                checked={editingEvent.is_active}
-                onChange={(e) => setEditingEvent({ ...editingEvent, is_active: e.target.checked })}
-                className="w-4 h-4 rounded border-slate-300 text-sky-600 focus:ring-sky-500"
-              />
-              <span className="text-sm font-medium text-slate-800 dark:text-slate-200">
-                Agenda Aktif (dibuka untuk registrasi publik)
-              </span>
-            </label>
+          <div className="flex items-end pb-1">
+            <NeumorphicToggle
+              checked={editingEvent.is_active}
+              onChange={(val) => setEditingEvent({ ...editingEvent, is_active: val })}
+              label="Buka pendaftaran peserta"
+              description={editingEvent.is_active ? 'Tautan aktif' : 'Sementara ditutup'}
+            />
           </div>
 
-          <div className="space-y-1.5 md:col-span-2">
+          <div className="space-y-1.5 md:col-span-2 xl:col-span-3">
             <label className="block text-xs font-semibold text-slate-700 dark:text-slate-200">
-              Deskripsi Singkat
+              Keterangan Singkat
             </label>
             <textarea
               rows={2}
               value={editingEvent.description}
               onChange={(e) => setEditingEvent({ ...editingEvent, description: e.target.value })}
-              placeholder="Penjelasan ringkas rapat untuk peserta..."
+              placeholder="Informasi singkat yang tampil di atas halaman pendaftaran..."
               className="glass-input w-full px-3.5 py-2.5 rounded-xl text-sm text-slate-900 dark:text-slate-100"
             />
           </div>
 
-          {/* Paste Full Zoom Link Auto-Extractor */}
-          <div className="md:col-span-2 p-4 rounded-2xl bg-slate-100/75 dark:bg-slate-800/45 border border-slate-200/80 dark:border-slate-700/70 space-y-3">
+          {/* Tautan Zoom */}
+          <div className="md:col-span-2 xl:col-span-3 p-4 rounded-2xl bg-slate-100/75 dark:bg-slate-800/45 border border-slate-200/80 dark:border-slate-700/70 space-y-3">
             <div className="space-y-1">
               <label className="inline-flex items-center gap-1.5 text-xs font-bold text-sky-700 dark:text-sky-300">
                 <Link2 className="w-3.5 h-3.5 shrink-0" />
-                <span>Tempel Link Zoom Lengkap (Otomatis Ekstrak Base URL &amp; Passcode)</span>
+                <span>Tempel Tautan Zoom Lengkap (otomatis mengisi tautan &amp; kata sandi)</span>
               </label>
               <input
                 type="url"
                 value={fullZoomPaste}
                 onChange={(e) => handleFullZoomPaste(e.target.value)}
-                placeholder="Tempel link penuh: https://telkomsel.zoom.us/j/93256699072?pwd=..."
+                placeholder="Tempel tautan undangan Zoom di sini..."
                 className="glass-input w-full h-10 px-3.5 rounded-xl text-xs font-mono-tabular text-slate-900 dark:text-slate-100"
               />
             </div>
@@ -485,7 +654,7 @@ export const FormBuilderTab: React.FC<FormBuilderTabProps> = ({
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div className="space-y-1">
                 <label className="block text-xs font-semibold text-slate-700 dark:text-slate-200">
-                  Zoom Base URL <span className="text-red-500">*</span>
+                  Tautan Ruang Zoom <span className="text-red-500">*</span>
                 </label>
                 <input
                   type="url"
@@ -501,26 +670,27 @@ export const FormBuilderTab: React.FC<FormBuilderTabProps> = ({
 
               <div className="space-y-1">
                 <label className="block text-xs font-semibold text-slate-700 dark:text-slate-200">
-                  Passcode / Parameter pwd
+                  Kata Sandi Zoom (jika ada)
                 </label>
                 <input
                   type="text"
                   value={editingEvent.zoom_pwd}
                   onChange={(e) => setEditingEvent({ ...editingEvent, zoom_pwd: e.target.value })}
-                  placeholder="HQxlO6ku9T4vWgLpo8vMQrJH08UYLo.1"
+                  placeholder="Otomatis terisi saat menempel tautan lengkap"
                   className="glass-input w-full h-10 px-3.5 rounded-xl text-xs font-mono-tabular text-slate-900 dark:text-slate-100"
                 />
               </div>
             </div>
           </div>
 
-          <div className="space-y-2 md:col-span-2">
+          {/* Format Nama Peserta di Zoom */}
+          <div className="space-y-2 md:col-span-2 xl:col-span-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <label className="block text-xs font-semibold text-slate-700 dark:text-slate-200">
-                Template Auto-Rename Zoom (uname) <span className="text-red-500">*</span>
+                Susunan Nama Peserta di Ruang Zoom <span className="text-red-500">*</span>
               </label>
               <div className="flex flex-wrap items-center gap-1.5 text-xs">
-                <span className="text-slate-500 dark:text-slate-400">Sisipkan variabel:</span>
+                <span className="text-slate-500 dark:text-slate-400">Sisipkan jawaban:</span>
                 {editingEvent.fields.map((f) => (
                   <button
                     key={f.field_id}
@@ -529,13 +699,13 @@ export const FormBuilderTab: React.FC<FormBuilderTabProps> = ({
                       setEditingEvent({
                         ...editingEvent,
                         rename_template: `${editingEvent.rename_template}${
-                          editingEvent.rename_template ? ' ' : ''
+                          editingEvent.rename_template ? ' - ' : ''
                         }{{${f.field_key}}}`,
                       })
                     }
-                    className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 hover:bg-sky-50 dark:hover:bg-sky-900/40 text-sky-700 dark:text-sky-300 font-mono-tabular transition-colors"
+                    className="btn-liquid btn-liquid-subtle px-2.5 py-1 text-xs font-semibold text-sky-700 dark:text-sky-300"
                   >
-                    {`{{${f.field_key}}}`}
+                    + {f.label || f.field_key}
                   </button>
                 ))}
               </div>
@@ -550,29 +720,39 @@ export const FormBuilderTab: React.FC<FormBuilderTabProps> = ({
               placeholder="{{wilayah_daerah}} - {{nama}}"
               className="glass-input w-full h-10 px-3.5 rounded-xl text-sm font-mono-tabular text-slate-900 dark:text-slate-100"
             />
-            {liveExampleZoomUrl && (
-              <p className="text-[11px] font-mono-tabular text-slate-500 dark:text-slate-400 break-all">
-                Contoh output link: {liveExampleZoomUrl}
-              </p>
+            {liveExampleZoomName && (
+              <div className="p-3 rounded-xl bg-slate-50/90 dark:bg-slate-800/45 border border-slate-200/70 dark:border-slate-700/60 space-y-1 text-xs">
+                <p className="text-slate-600 dark:text-slate-300">
+                  Contoh nama di Zoom:{' '}
+                  <strong className="text-slate-900 dark:text-slate-100">
+                    {liveExampleZoomName}
+                  </strong>
+                </p>
+                {liveExampleZoomUrl && (
+                  <p className="text-[11px] font-mono-tabular text-slate-500 dark:text-slate-400 break-all">
+                    {liveExampleZoomUrl}
+                  </p>
+                )}
+              </div>
             )}
           </div>
         </div>
 
-        {/* Dynamic Questions Builder */}
+        {/* Penyusun Pertanyaan Dinamis */}
         <div className="pt-4 border-t border-slate-200 dark:border-slate-800 space-y-4">
-          <div className="flex items-center justify-between gap-3">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
               <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
-                Daftar Pertanyaan Dinamis ({editingEvent.fields.length})
+                Daftar Pertanyaan ({editingEvent.fields.length})
               </h3>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                Nomor WhatsApp otomatis diletakkan di bagian paling atas. Anda dapat menambah 2, 3, 4+ pertanyaan dengan tipe dan ketergantungan berbeda tiap agenda.
+                Nomor WhatsApp otomatis ditanyakan di langkah pertama. Susun pertanyaan dari atas ke bawah sesuai urutan yang diisi peserta.
               </p>
             </div>
             <button
               type="button"
               onClick={handleAddField}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white/80 dark:bg-slate-900/80 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-semibold text-slate-800 dark:text-slate-100 transition-colors whitespace-nowrap shrink-0"
+              className="btn-liquid btn-liquid-subtle inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold whitespace-nowrap shrink-0"
             >
               <Plus className="w-3.5 h-3.5 shrink-0" />
               <span>Tambah Pertanyaan</span>
@@ -581,32 +761,89 @@ export const FormBuilderTab: React.FC<FormBuilderTabProps> = ({
 
           <div className="divide-y divide-slate-200/80 dark:divide-slate-800 border border-slate-200/80 dark:border-slate-800 rounded-2xl overflow-hidden">
             {editingEvent.fields.map((field, idx) => {
-              const potentialParents = editingEvent.fields.filter(
-                (other) =>
-                  other.field_key !== field.field_key &&
-                  other.field_type !== 'text' &&
-                  other.field_type !== 'number'
+              // HANYA izinkan mengikuti pertanyaan PILIHAN yang berada DI ATAS pertanyaan ini (otherIdx < idx)
+              const earlierChoiceQuestions = editingEvent.fields
+                .map((other, otherIdx) => ({ other, otherIdx }))
+                .filter(
+                  ({ other, otherIdx }) => otherIdx < idx && isChoiceFieldType(other.field_type)
+                );
+
+              const validParentEntry = earlierChoiceQuestions.find(
+                ({ other }) => other.field_key === field.parent_field_key
               );
-              const parentField = potentialParents.find(
-                (p) => p.field_key === field.parent_field_key
-              );
+              const parentField = validParentEntry ? validParentEntry.other : null;
+              const isLinkedToEarlier = Boolean(parentField);
+
               const depMapForField = editingEvent.dependent_options[field.field_key] || {};
-              const totalDepCount = Object.values(depMapForField).reduce(
-                (sum, list) => sum + list.length,
-                0
-              );
-              const isChoiceType =
-                field.field_type === 'radio' ||
-                field.field_type === 'select' ||
-                field.field_type === 'autosearch';
+              const isChoiceType = isChoiceFieldType(field.field_type);
+
+              // Kumpulkan semua pilihan dari pertanyaan induk:
+              // 1) Jika induk memakai pilihan tetap -> ambil dari parentField.options
+              // 2) Jika induk sendiri juga pertanyaan bertingkat (misal 3-4 tingkat: Prov -> Kab -> Kec -> Desa)
+              //    -> ambil semua pilihan dari dependent_options[parentField.field_key]
+              const parentOptionLabels: string[] = [];
+              const addUniqueParentLabel = (rawOpt: string) => {
+                const trimmed = rawOpt.trim();
+                if (!trimmed) return;
+                const lbl = parseOptionEntry(trimmed).label;
+                if (lbl && !parentOptionLabels.includes(lbl)) {
+                  parentOptionLabels.push(lbl);
+                }
+              };
+
+              if (parentField) {
+                if (parentField.parent_field_key) {
+                  const parentDepMap = editingEvent.dependent_options[parentField.field_key] || {};
+                  Object.values(parentDepMap).forEach((list) => {
+                    (list || []).forEach(addUniqueParentLabel);
+                  });
+                } else {
+                  (parentField.options || []).forEach(addUniqueParentLabel);
+                }
+              }
+              Object.keys(depMapForField).forEach((k) => {
+                if (k && !parentOptionLabels.includes(k)) {
+                  parentOptionLabels.push(k);
+                }
+              });
+
+              // Bangun jejak rantai tingkatan (contoh: Provinsi -> Kabupaten -> Kecamatan -> Desa)
+              const chainTrail: string[] = [];
+              if (isLinkedToEarlier) {
+                let cursor: FormFieldSchema | undefined = field;
+                const visited = new Set<string>();
+                while (cursor && !visited.has(cursor.field_key)) {
+                  visited.add(cursor.field_key);
+                  chainTrail.unshift(cursor.label || cursor.field_key);
+                  cursor = cursor.parent_field_key
+                    ? editingEvent.fields.find((f) => f.field_key === cursor?.parent_field_key)
+                    : undefined;
+                }
+              }
+
+              const categoryQuery = (parentFilterByField[field.field_key] || '').trim().toLowerCase();
+              const visibleParentLabels = categoryQuery
+                ? parentOptionLabels.filter((lbl) => lbl.toLowerCase().includes(categoryQuery))
+                : parentOptionLabels;
+
+              const selectedParentTab =
+                activeParentTabByField[field.field_key] &&
+                parentOptionLabels.includes(activeParentTabByField[field.field_key])
+                  ? activeParentTabByField[field.field_key]
+                  : visibleParentLabels[0] || parentOptionLabels[0] || '';
+
+              const currentDepLines = selectedParentTab
+                ? depMapForField[selectedParentTab] || []
+                : [];
 
               return (
                 <div
                   key={field.field_id}
-                  className="p-4 sm:p-5 bg-white/50 dark:bg-slate-900/35 space-y-4"
+                  className="p-4 sm:p-5 bg-white/55 dark:bg-slate-900/35 space-y-4"
                 >
+                  {/* Kepala Kartu Pertanyaan */}
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-bold text-slate-500 dark:text-slate-400 tabular-nums">
+                    <span className="text-xs font-bold text-slate-600 dark:text-slate-300 tabular-nums">
                       Pertanyaan {idx + 1}
                     </span>
                     <div className="flex items-center gap-1">
@@ -614,7 +851,7 @@ export const FormBuilderTab: React.FC<FormBuilderTabProps> = ({
                         type="button"
                         disabled={idx === 0}
                         onClick={() => handleMoveField(idx, -1)}
-                        aria-label="Geser ke atas"
+                        aria-label="Naikkan urutan"
                         className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-30"
                       >
                         <ArrowUp className="w-3.5 h-3.5" />
@@ -623,7 +860,7 @@ export const FormBuilderTab: React.FC<FormBuilderTabProps> = ({
                         type="button"
                         disabled={idx === editingEvent.fields.length - 1}
                         onClick={() => handleMoveField(idx, 1)}
-                        aria-label="Geser ke bawah"
+                        aria-label="Turunkan urutan"
                         className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-30"
                       >
                         <ArrowDown className="w-3.5 h-3.5" />
@@ -640,23 +877,70 @@ export const FormBuilderTab: React.FC<FormBuilderTabProps> = ({
                     </div>
                   </div>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                  {/* Baris Utama */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
                     <div className="space-y-1">
-                      <label className="text-xs font-medium text-slate-600 dark:text-slate-300">
-                        Label Pertanyaan
+                      <label className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                        Judul Pertanyaan <span className="text-red-500">*</span>
                       </label>
                       <input
                         type="text"
                         required
                         value={field.label}
-                        onChange={(e) => handleUpdateField(idx, { label: e.target.value })}
-                        className="glass-input w-full h-9 px-3 rounded-lg text-xs text-slate-900 dark:text-slate-100"
+                        onChange={(e) => {
+                          const newLabel = e.target.value;
+                          const isDefaultKey = field.field_key.startsWith('pertanyaan_');
+                          handleUpdateField(idx, {
+                            label: newLabel,
+                            ...(isDefaultKey
+                              ? { field_key: slugifyFieldKey(newLabel, field.field_key) }
+                              : {}),
+                          });
+                        }}
+                        placeholder="Contoh: Nama Lengkap / Asal Daerah"
+                        className="glass-input w-full h-10 px-3 rounded-xl text-xs text-slate-900 dark:text-slate-100"
                       />
                     </div>
 
                     <div className="space-y-1">
-                      <label className="text-xs font-medium text-slate-600 dark:text-slate-300">
-                        Field Key (Variabel)
+                      <label className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                        Jenis Jawaban
+                      </label>
+                      <select
+                        value={field.field_type}
+                        onChange={(e) => {
+                          const nextType = e.target.value as FieldType;
+                          handleUpdateField(idx, {
+                            field_type: nextType,
+                            parent_field_key: isChoiceFieldType(nextType)
+                              ? field.parent_field_key
+                              : '',
+                            auto_uppercase: nextType === 'text' ? field.auto_uppercase : false,
+                          });
+                        }}
+                        className="glass-input w-full h-10 px-3 rounded-xl text-xs text-slate-900 dark:text-slate-100"
+                      >
+                        <option value="text" className="bg-white dark:bg-slate-900">
+                          Isian Teks
+                        </option>
+                        <option value="number" className="bg-white dark:bg-slate-900">
+                          Isian Angka
+                        </option>
+                        <option value="radio" className="bg-white dark:bg-slate-900">
+                          Pilihan Tombol (Pilih Satu)
+                        </option>
+                        <option value="select" className="bg-white dark:bg-slate-900">
+                          Daftar Pilihan (Dropdown)
+                        </option>
+                        <option value="autosearch" className="bg-white dark:bg-slate-900">
+                          Daftar Pilihan + Pencarian
+                        </option>
+                      </select>
+                    </div>
+
+                    <div className="space-y-1">
+                      <label className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                        Kode Singkat (untuk susunan nama)
                       </label>
                       <input
                         type="text"
@@ -667,255 +951,336 @@ export const FormBuilderTab: React.FC<FormBuilderTabProps> = ({
                             field_key: e.target.value.toLowerCase().replace(/[^a-z0-9_]/g, '_'),
                           })
                         }
-                        className="glass-input w-full h-9 px-3 rounded-lg text-xs font-mono-tabular text-slate-900 dark:text-slate-100"
+                        className="glass-input w-full h-10 px-3 rounded-xl text-xs font-mono-tabular text-slate-900 dark:text-slate-100"
                       />
-                    </div>
-
-                    <div className="space-y-1">
-                      <label className="text-xs font-medium text-slate-600 dark:text-slate-300">
-                        Tipe Jawaban
-                      </label>
-                      <select
-                        value={field.field_type}
-                        onChange={(e) => {
-                          const nextType = e.target.value as FieldType;
-                          handleUpdateField(idx, {
-                            field_type: nextType,
-                            parent_field_key:
-                              nextType === 'text' || nextType === 'number'
-                                ? ''
-                                : field.parent_field_key,
-                          });
-                        }}
-                        className="glass-input w-full h-9 px-2.5 rounded-lg text-xs text-slate-900 dark:text-slate-100"
-                      >
-                        <option value="text" className="bg-white dark:bg-slate-900">
-                          Isian Teks (text)
-                        </option>
-                        <option value="number" className="bg-white dark:bg-slate-900">
-                          Angka / Nomor (number)
-                        </option>
-                        <option value="radio" className="bg-white dark:bg-slate-900">
-                          Pilihan Ganda (radio)
-                        </option>
-                        <option value="select" className="bg-white dark:bg-slate-900">
-                          Dropdown Standar (select)
-                        </option>
-                        <option value="autosearch" className="bg-white dark:bg-slate-900">
-                          Dropdown Autosearch
-                        </option>
-                      </select>
-                    </div>
-
-                    <div className="space-y-1">
-                      <label className="text-xs font-medium text-slate-600 dark:text-slate-300">
-                        Parent Field (Cascading)
-                      </label>
-                      <select
-                        disabled={!isChoiceType}
-                        value={field.parent_field_key}
-                        onChange={(e) =>
-                          handleUpdateField(idx, { parent_field_key: e.target.value })
-                        }
-                        className="glass-input w-full h-9 px-2.5 rounded-lg text-xs text-slate-900 dark:text-slate-100 disabled:opacity-50"
-                      >
-                        <option value="" className="bg-white dark:bg-slate-900">
-                          Mandiri (tidak bergantung)
-                        </option>
-                        {potentialParents.map((p) => (
-                          <option
-                            key={p.field_id}
-                            value={p.field_key}
-                            className="bg-white dark:bg-slate-900"
-                          >
-                            Bergantung pada: {p.label} ({p.field_key})
-                          </option>
-                        ))}
-                      </select>
                     </div>
                   </div>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-center">
+                  {/* Baris Tambahan: Contoh Isian + Neumorphic Toggles */}
+                  <div className="flex flex-wrap items-center gap-4">
                     <input
                       type="text"
                       value={field.placeholder}
                       onChange={(e) => handleUpdateField(idx, { placeholder: e.target.value })}
-                      placeholder="Placeholder input..."
-                      className="glass-input w-full h-9 px-3 rounded-lg text-xs text-slate-900 dark:text-slate-100"
+                      placeholder="Teks contoh di dalam kotak (opsional)..."
+                      className="glass-input flex-1 min-w-[200px] h-9 px-3 rounded-xl text-xs text-slate-900 dark:text-slate-100"
                     />
-                    <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700 dark:text-slate-200 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={field.required}
-                        onChange={(e) => handleUpdateField(idx, { required: e.target.checked })}
-                        className="w-4 h-4 rounded border-slate-300 text-sky-600"
+
+                    <NeumorphicToggle
+                      size="sm"
+                      checked={field.required}
+                      onChange={(val) => handleUpdateField(idx, { required: val })}
+                      label="Wajib diisi"
+                    />
+
+                    {field.field_type === 'text' && (
+                      <NeumorphicToggle
+                        size="sm"
+                        checked={Boolean(field.auto_uppercase)}
+                        onChange={(val) => handleUpdateField(idx, { auto_uppercase: val })}
+                        label="Otomatis Huruf Besar (CAPS)"
                       />
-                      <span>Wajib diisi peserta</span>
-                    </label>
+                    )}
                   </div>
 
-                  {/* Independent options editor */}
-                  {isChoiceType && !field.parent_field_key && (
-                    <div className="space-y-1.5">
-                      <label className="text-xs font-medium text-slate-600 dark:text-slate-300">
-                        Daftar Pilihan (1 baris = 1 opsi; opsional alias: <span className="font-mono-tabular">Label | NilaiZoom</span> atau <span className="font-mono-tabular">{'{Label} {NilaiZoom}'}</span>)
-                      </label>
-                      <textarea
-                        rows={3}
-                        value={field.options.join('\n')}
-                        onChange={(e) =>
-                          handleUpdateField(idx, {
-                            options: e.target.value
-                              .split(/\r?\n/)
-                              .map((s) => s.trim())
-                              .filter(Boolean),
-                          })
-                        }
-                        placeholder={'DPP\nDPW\nDPD'}
-                        className="glass-input w-full p-3 rounded-xl text-xs font-mono-tabular text-slate-900 dark:text-slate-100"
-                      />
-                    </div>
-                  )}
+                  {/* Pengaturan Daftar Pilihan (hanya untuk jenis Pilihan/Dropdown) */}
+                  {isChoiceType && (
+                    <div className="p-4 rounded-xl bg-slate-50/90 dark:bg-slate-800/45 border border-slate-200/80 dark:border-slate-700/70 space-y-4">
+                      {/* Jika di atas pertanyaan ini SUDAH ada pertanyaan pilihan lain, tampilkan pilihan aturan */}
+                      {earlierChoiceQuestions.length > 0 ? (
+                        <div className="space-y-2">
+                          <p className="text-xs font-bold text-slate-800 dark:text-slate-100">
+                            Aturan Daftar Pilihan
+                          </p>
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                            <button
+                              type="button"
+                              onClick={() => handleUpdateField(idx, { parent_field_key: '' })}
+                              className={`p-3 rounded-xl border text-left transition-colors space-y-0.5 ${
+                                !isLinkedToEarlier
+                                  ? 'border-sky-600 dark:border-sky-400 bg-sky-50/90 dark:bg-sky-950/50'
+                                  : 'border-slate-200 dark:border-slate-700 bg-white/80 dark:bg-slate-900/50 hover:border-slate-300'
+                              }`}
+                            >
+                              <p className="text-xs font-bold text-slate-900 dark:text-slate-100">
+                                Pilihan tetap (sama untuk semua)
+                              </p>
+                              <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-snug">
+                                Semua peserta melihat daftar pilihan yang sama persis.
+                              </p>
+                            </button>
 
-                  {/* Dependent cascading options + Bulk Importer */}
-                  {isChoiceType && field.parent_field_key && (
-                    <div className="p-4 rounded-xl bg-slate-100/70 dark:bg-slate-800/50 border border-slate-200/80 dark:border-slate-700/70 space-y-3">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="text-xs">
-                          <span className="font-semibold text-slate-800 dark:text-slate-100">
-                            Opsi Bercabang untuk "{field.field_key}"
-                          </span>
-                          <span className="text-slate-500 dark:text-slate-400 ml-2 tabular-nums">
-                            Total {totalDepCount} opsi tersimpan
-                          </span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (!isLinkedToEarlier && earlierChoiceQuestions[0]) {
+                                  handleUpdateField(idx, {
+                                    parent_field_key: earlierChoiceQuestions[0].other.field_key,
+                                  });
+                                }
+                              }}
+                              className={`p-3 rounded-xl border text-left transition-colors space-y-0.5 ${
+                                isLinkedToEarlier
+                                  ? 'border-sky-600 dark:border-sky-400 bg-sky-50/90 dark:bg-sky-950/50'
+                                  : 'border-slate-200 dark:border-slate-700 bg-white/80 dark:bg-slate-900/50 hover:border-slate-300'
+                              }`}
+                            >
+                              <p className="text-xs font-bold text-slate-900 dark:text-slate-100">
+                                Pilihan berubah sesuai pertanyaan di atasnya
+                              </p>
+                              <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-snug">
+                                Contoh: jika di atas peserta pilih DPW, maka di sini hanya muncul daftar Provinsi.
+                              </p>
+                            </button>
+                          </div>
                         </div>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            if (bulkFieldKey === field.field_key) {
-                              setBulkFieldKey(null);
-                            } else {
-                              setBulkFieldKey(field.field_key);
-                              const firstParent = parentField?.options[0]
-                                ? parseOptionEntry(parentField.options[0]).label
-                                : '';
-                              setBulkParentValue(firstParent);
-                              setBulkText('');
-                            }
-                          }}
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-xs font-semibold transition-colors whitespace-nowrap"
-                        >
-                          <Upload className="w-3.5 h-3.5 shrink-0" />
-                          <span>
-                            {bulkFieldKey === field.field_key
-                              ? 'Tutup Impor Massal'
-                              : 'Impor Massal Opsi'}
-                          </span>
-                        </button>
+                      ) : (
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                          Pertanyaan ini memakai <strong>daftar pilihan tetap</strong>. Jika ingin membuat daftar pilihan lanjutan yang berubah otomatis, buat pertanyaan pilihan baru di bawah pertanyaan ini.
+                        </p>
+                      )}
+
+                      {/* Panduan Singkat Teks Pilihan vs Singkatan Nama Zoom */}
+                      <div className="p-3 rounded-xl bg-white/85 dark:bg-slate-900/60 border border-slate-200/70 dark:border-slate-700/60 text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed flex items-start gap-2">
+                        <HelpCircle className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0 mt-0.5" />
+                        <div className="space-y-1">
+                          <p>
+                            <strong>Cara mengisi:</strong> Tulis 1 pilihan per baris (tekan{' '}
+                            <strong>Enter</strong> untuk baris baru).
+                          </p>
+                          <p>
+                            <strong>Ingin nama di Zoom lebih singkat?</strong> Pisahkan dengan tanda{' '}
+                            <span className="font-mono-tabular font-bold">|</span>. Contoh:{' '}
+                            <span className="font-mono-tabular">Sulawesi Selatan | SULSEL</span> → di
+                            formulir tampil <strong>Sulawesi Selatan</strong>, di Zoom menjadi{' '}
+                            <strong>SULSEL</strong>. Jika ingin sama, tulis biasa tanpa tanda{' '}
+                            <span className="font-mono-tabular">|</span>.
+                          </p>
+                        </div>
                       </div>
 
-                      {Object.keys(depMapForField).length > 0 && (
-                        <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-slate-600 dark:text-slate-300">
-                          {Object.entries(depMapForField).map(([pVal, list]) => (
-                            <div key={pVal} className="inline-flex items-center gap-1.5">
-                              <span className="font-semibold">{pVal}:</span>
-                              <span className="tabular-nums">{list.length} opsi</span>
-                              <button
-                                type="button"
-                                onClick={() => handleClearParentDeps(field.field_key, pVal)}
-                                title={`Hapus semua opsi milik ${pVal}`}
-                                className="text-red-500 hover:text-red-700 p-0.5"
-                              >
-                                <X className="w-3 h-3" />
-                              </button>
-                            </div>
-                          ))}
+                      {/* MODE 1: Pilihan Tetap */}
+                      {!isLinkedToEarlier && (
+                        <div className="space-y-1.5">
+                          <label className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                            Isi Daftar Pilihan (1 baris = 1 pilihan)
+                          </label>
+                          <textarea
+                            rows={4}
+                            value={(field.options || []).join('\n')}
+                            onChange={(e) => {
+                              const rawVal = e.target.value;
+                              handleUpdateField(idx, {
+                                options: rawVal === '' ? [] : rawVal.split('\n'),
+                              });
+                            }}
+                            placeholder={'DPP\nDPW\nDPD'}
+                            className="glass-input w-full p-3 rounded-xl text-xs font-mono-tabular text-slate-900 dark:text-slate-100 leading-relaxed"
+                          />
                         </div>
                       )}
 
-                      {bulkFieldKey === field.field_key && (
-                        <div className="pt-2 border-t border-slate-200 dark:border-slate-700 space-y-3">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <button
-                              type="button"
-                              onClick={() => setBulkMode('single_parent')}
-                              className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
-                                bulkMode === 'single_parent'
-                                  ? 'bg-slate-900 dark:bg-sky-600 text-white'
-                                  : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700'
-                              }`}
+                      {/* MODE 2: Pilihan Berubah Mengikuti Pertanyaan di Atasnya */}
+                      {isLinkedToEarlier && parentField && (
+                        <div className="space-y-3">
+                          <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+                            <label className="text-xs font-semibold text-slate-700 dark:text-slate-200 whitespace-nowrap">
+                              Mengikuti jawaban dari:
+                            </label>
+                            <select
+                              value={field.parent_field_key}
+                              onChange={(e) =>
+                                handleUpdateField(idx, { parent_field_key: e.target.value })
+                              }
+                              className="glass-input h-9 px-3 rounded-xl text-xs font-semibold text-slate-900 dark:text-slate-100 sm:max-w-sm w-full"
                             >
-                              Per Nilai Induk
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setBulkMode('pipe_format')}
-                              className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
-                                bulkMode === 'pipe_format'
-                                  ? 'bg-slate-900 dark:bg-sky-600 text-white'
-                                  : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700'
-                              }`}
-                            >
-                              Multi-Induk (Induk :: Opsi)
-                            </button>
+                              {earlierChoiceQuestions.map(({ other, otherIdx }) => (
+                                <option
+                                  key={other.field_id}
+                                  value={other.field_key}
+                                  className="bg-white dark:bg-slate-900"
+                                >
+                                  Pertanyaan {otherIdx + 1} — {other.label}
+                                </option>
+                              ))}
+                            </select>
                           </div>
 
-                          {bulkMode === 'single_parent' && (
-                            <div className="flex flex-col sm:flex-row sm:items-center gap-2">
-                              <label className="text-xs font-medium text-slate-600 dark:text-slate-300 whitespace-nowrap">
-                                Nilai Induk ({field.parent_field_key}):
-                              </label>
-                              {parentField && parentField.options.length > 0 ? (
-                                <select
-                                  value={bulkParentValue}
-                                  onChange={(e) => setBulkParentValue(e.target.value)}
-                                  className="glass-input h-9 px-3 rounded-lg text-xs text-slate-900 dark:text-slate-100 sm:w-56"
-                                >
-                                  {parentField.options.map((rawOpt) => {
-                                    const label = parseOptionEntry(rawOpt).label;
-                                    return (
-                                      <option
-                                        key={label}
-                                        value={label}
-                                        className="bg-white dark:bg-slate-900"
-                                      >
-                                        {label}
-                                      </option>
-                                    );
-                                  })}
-                                </select>
-                              ) : (
+                          {chainTrail.length >= 2 && (
+                            <p className="text-[11px] font-medium text-sky-700 dark:text-sky-300">
+                              Alur bertingkat ({chainTrail.length} tingkat):{' '}
+                              <strong>{chainTrail.join(' → ')}</strong>
+                            </p>
+                          )}
+
+                          {parentOptionLabels.length > 0 ? (
+                            <div className="space-y-2.5">
+                              {parentOptionLabels.length > 8 && (
+                                <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+                                  <input
+                                    type="text"
+                                    value={parentFilterByField[field.field_key] || ''}
+                                    onChange={(e) =>
+                                      setParentFilterByField((prev) => ({
+                                        ...prev,
+                                        [field.field_key]: e.target.value,
+                                      }))
+                                    }
+                                    placeholder={`Cari dari ${parentOptionLabels.length} pilihan "${parentField.label}"...`}
+                                    className="glass-input h-9 px-3 rounded-xl text-xs text-slate-900 dark:text-slate-100 sm:max-w-xs w-full"
+                                  />
+                                  <select
+                                    value={selectedParentTab}
+                                    onChange={(e) =>
+                                      setActiveParentTabByField((prev) => ({
+                                        ...prev,
+                                        [field.field_key]: e.target.value,
+                                      }))
+                                    }
+                                    className="glass-input h-9 px-3 rounded-xl text-xs font-semibold text-slate-900 dark:text-slate-100 sm:max-w-xs w-full"
+                                  >
+                                    {visibleParentLabels.map((pLabel) => {
+                                      const count = (depMapForField[pLabel] || []).filter((s) =>
+                                        s.trim()
+                                      ).length;
+                                      return (
+                                        <option
+                                          key={pLabel}
+                                          value={pLabel}
+                                          className="bg-white dark:bg-slate-900"
+                                        >
+                                          {pLabel} ({count} pilihan)
+                                        </option>
+                                      );
+                                    })}
+                                  </select>
+                                </div>
+                              )}
+
+                              <div className="flex flex-wrap items-center gap-1.5 max-h-28 overflow-y-auto pr-1">
+                                {visibleParentLabels.map((pLabel) => {
+                                  const count = (depMapForField[pLabel] || []).filter((s) =>
+                                    s.trim()
+                                  ).length;
+                                  const isTabActive = selectedParentTab === pLabel;
+                                  return (
+                                    <button
+                                      key={pLabel}
+                                      type="button"
+                                      onClick={() =>
+                                        setActiveParentTabByField((prev) => ({
+                                          ...prev,
+                                          [field.field_key]: pLabel,
+                                        }))
+                                      }
+                                      className={`btn-liquid px-3 py-1.5 text-xs font-semibold whitespace-nowrap ${
+                                        isTabActive
+                                          ? 'btn-liquid-primary'
+                                          : 'btn-liquid-subtle'
+                                      }`}
+                                    >
+                                      {pLabel} ({count})
+                                    </button>
+                                  );
+                                })}
+                              </div>
+
+                              {selectedParentTab && (
+                                <div className="space-y-1.5">
+                                  <label className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                                    Daftar pilihan khusus jika peserta memilih &ldquo;
+                                    {selectedParentTab}&rdquo; (1 baris = 1 pilihan):
+                                  </label>
+                                  <textarea
+                                    rows={5}
+                                    value={currentDepLines.join('\n')}
+                                    onChange={(e) =>
+                                      handleDependentTextareaChange(
+                                        field.field_key,
+                                        selectedParentTab,
+                                        e.target.value
+                                      )
+                                    }
+                                    placeholder={`Tulis pilihan untuk ${selectedParentTab}, tekan Enter untuk baris baru...\nContoh:\nDPW Aceh\nDPW Sulawesi Selatan | DPW SULSEL`}
+                                    className="glass-input w-full p-3 rounded-xl text-xs font-mono-tabular text-slate-900 dark:text-slate-100 leading-relaxed"
+                                  />
+                                </div>
+                              )}
+                            </div>
+                          ) : (
+                            <div className="p-3 rounded-xl bg-amber-50/90 dark:bg-amber-950/35 border border-amber-200/80 dark:border-amber-900/50 text-xs text-amber-800 dark:text-amber-300 space-y-2">
+                              <p>
+                                Pertanyaan <strong>{parentField.label}</strong> di atas belum memiliki
+                                daftar pilihan. Isi daftar pilihan pada pertanyaan tersebut dulu,
+                                atau tambahkan kategori manual di bawah ini:
+                              </p>
+                              <div className="flex items-center gap-2">
                                 <input
                                   type="text"
-                                  value={bulkParentValue}
-                                  onChange={(e) => setBulkParentValue(e.target.value)}
-                                  placeholder="Misal: DPW"
-                                  className="glass-input h-9 px-3 rounded-lg text-xs text-slate-900 dark:text-slate-100 sm:w-56"
+                                  value={manualCategoryInput[field.field_key] || ''}
+                                  onChange={(e) =>
+                                    setManualCategoryInput((prev) => ({
+                                      ...prev,
+                                      [field.field_key]: e.target.value,
+                                    }))
+                                  }
+                                  placeholder="Contoh: DPW"
+                                  className="glass-input h-9 px-3 rounded-lg text-xs text-slate-900 dark:text-slate-100 w-44"
                                 />
-                              )}
+                                <button
+                                  type="button"
+                                  onClick={() => handleAddManualParentCategory(field.field_key)}
+                                  className="btn-liquid btn-liquid-primary px-3 py-2 text-xs font-semibold whitespace-nowrap"
+                                >
+                                  Tambah Kategori
+                                </button>
+                              </div>
                             </div>
                           )}
 
-                          <textarea
-                            rows={5}
-                            value={bulkText}
-                            onChange={(e) => setBulkText(e.target.value)}
-                            placeholder={
-                              bulkMode === 'pipe_format'
-                                ? 'DPP :: DPP - Bidang Organisasi\nDPW :: DPW Aceh\nDPD :: DPD Kota Makassar'
-                                : 'Tempel daftar panjang (1 baris = 1 opsi; opsional alias: Label | NilaiZoom)...\nDPW Aceh\nDPW Sumatera Utara\nDPW Sulawesi Selatan | DPW Sulsel'
-                            }
-                            className="glass-input w-full p-3 rounded-xl text-xs font-mono-tabular text-slate-900 dark:text-slate-100"
-                          />
-
-                          <div className="flex justify-end">
+                          <div className="pt-1">
                             <button
                               type="button"
-                              onClick={() => handleApplyBulkImport(field.field_key)}
-                              className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold transition-colors whitespace-nowrap"
+                              onClick={() =>
+                                setBulkFieldKey((prev) =>
+                                  prev === field.field_key ? null : field.field_key
+                                )
+                              }
+                              className="inline-flex items-center gap-1.5 text-xs font-semibold text-sky-700 dark:text-sky-400 hover:underline"
                             >
-                              Tambahkan ke Daftar Opsi
+                              <Upload className="w-3.5 h-3.5 shrink-0" />
+                              <span>
+                                {bulkFieldKey === field.field_key
+                                  ? 'Tutup tempel banyak kategori'
+                                  : 'Tempel banyak kategori sekaligus (dari Excel 2 kolom atau format Induk :: Pilihan)'}
+                              </span>
                             </button>
+
+                            {bulkFieldKey === field.field_key && (
+                              <div className="mt-2.5 space-y-2">
+                                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                                  Bisa langsung salin 2 kolom dari Excel (Kolom 1: Jawaban Induk, Kolom 2: Pilihan) lalu tempel di bawah ini, atau pakai tanda <span className="font-mono-tabular font-semibold">::</span>.
+                                </p>
+                                <textarea
+                                  rows={5}
+                                  value={bulkText}
+                                  onChange={(e) => setBulkText(e.target.value)}
+                                  placeholder={
+                                    'Sulawesi Selatan :: Kota Makassar\nSulawesi Selatan :: Kab. Gowa\nAceh :: Kota Banda Aceh'
+                                  }
+                                  className="glass-input w-full p-3 rounded-xl text-xs font-mono-tabular text-slate-900 dark:text-slate-100"
+                                />
+                                <div className="flex justify-end">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleApplyBulkMultiCategory(field.field_key)}
+                                    className="btn-liquid btn-liquid-emerald px-4 py-2 text-xs font-semibold whitespace-nowrap"
+                                  >
+                                    Masukkan ke Daftar Pilihan
+                                  </button>
+                                </div>
+                              </div>
+                            )}
                           </div>
                         </div>
                       )}
@@ -935,10 +1300,10 @@ export const FormBuilderTab: React.FC<FormBuilderTabProps> = ({
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
           <h2 className="text-lg font-bold text-slate-900 dark:text-slate-100">
-            Agenda Rapat &amp; Form Builder
+            Agenda &amp; Formulir Pendaftaran
           </h2>
           <p className="text-xs text-slate-500 dark:text-slate-400">
-            Setiap agenda memiliki tautan registrasi tersendiri (?event=ID) dan struktur pertanyaan yang sepenuhnya dinamis.
+            Setiap agenda memiliki tautan pendaftaran dan susunan pertanyaan tersendiri.
           </p>
         </div>
 
@@ -947,7 +1312,7 @@ export const FormBuilderTab: React.FC<FormBuilderTabProps> = ({
             <button
               type="button"
               onClick={() => setViewMode('gallery')}
-              aria-label="Tampilan Galeri"
+              aria-label="Tampilan Kartu"
               className={`p-1.5 rounded-lg transition-colors ${
                 viewMode === 'gallery'
                   ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
@@ -975,9 +1340,9 @@ export const FormBuilderTab: React.FC<FormBuilderTabProps> = ({
             onClick={() => {
               setFeedback(null);
               setFullZoomPaste('');
-              setEditingEvent(createEmptyEvent());
+              setEditingEvent(createEmptyEvent(events));
             }}
-            className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-semibold transition-colors whitespace-nowrap"
+            className="btn-liquid btn-liquid-primary inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-semibold whitespace-nowrap"
           >
             <Plus className="w-4 h-4 shrink-0" />
             <span>Buat Agenda Baru</span>
@@ -1001,17 +1366,12 @@ export const FormBuilderTab: React.FC<FormBuilderTabProps> = ({
         <div className="p-10 text-center border border-dashed border-slate-300 dark:border-slate-700 rounded-2xl space-y-3">
           <Layers className="w-7 h-7 text-slate-400 mx-auto" />
           <p className="text-sm font-medium text-slate-700 dark:text-slate-300">
-            Belum ada agenda yang dibuat.
+            Belum ada agenda pertemuan yang dibuat.
           </p>
         </div>
       ) : viewMode === 'gallery' ? (
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <div className="grid grid-cols-1 md:grid-cols-2 2xl:grid-cols-3 gap-4">
           {events.map((ev) => {
-            const depCount = Object.values(ev.dependent_options || {}).reduce(
-              (acc, parentMap) =>
-                acc + Object.values(parentMap).reduce((s, arr) => s + arr.length, 0),
-              0
-            );
             const pendaftar = regCountByEvent[ev.event_id] || 0;
             return (
               <article
@@ -1029,10 +1389,10 @@ export const FormBuilderTab: React.FC<FormBuilderTabProps> = ({
                           : 'text-slate-400 font-medium'
                       }
                     >
-                      {ev.is_active ? 'Aktif' : 'Nonaktif'}
+                      {ev.is_active ? 'Dibuka' : 'Ditutup'}
                     </span>
                     <span aria-hidden="true">·</span>
-                    <span className="tabular-nums">{pendaftar} pendaftar</span>
+                    <span className="tabular-nums">{pendaftar} peserta hadir</span>
                   </div>
 
                   <h3 className="text-base font-bold text-slate-900 dark:text-slate-100 leading-snug">
@@ -1044,11 +1404,8 @@ export const FormBuilderTab: React.FC<FormBuilderTabProps> = ({
                   )}
 
                   <div className="pt-1 space-y-0.5 text-xs text-slate-500 dark:text-slate-400">
-                    <p className="tabular-nums">
-                      {ev.fields.length} pertanyaan
-                      {depCount > 0 ? ` · ${depCount} opsi bercabang` : ''}
-                    </p>
-                    <p className="font-mono-tabular truncate">Format: {ev.rename_template}</p>
+                    <p className="tabular-nums">{ev.fields.length} pertanyaan</p>
+                    <p className="font-mono-tabular truncate">Nama Zoom: {ev.rename_template}</p>
                   </div>
                 </div>
 
@@ -1056,17 +1413,17 @@ export const FormBuilderTab: React.FC<FormBuilderTabProps> = ({
                   <button
                     type="button"
                     onClick={() => void handleCopyEventLink(ev.event_id)}
-                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200 transition-colors whitespace-nowrap"
+                    className="btn-liquid btn-liquid-subtle inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold whitespace-nowrap"
                   >
                     {copiedEventId === ev.event_id ? (
                       <>
                         <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
-                        <span>Link Disalin</span>
+                        <span>Tautan Disalin</span>
                       </>
                     ) : (
                       <>
                         <Copy className="w-3.5 h-3.5 shrink-0" />
-                        <span>Salin Link</span>
+                        <span>Salin Tautan</span>
                       </>
                     )}
                   </button>
@@ -1075,14 +1432,14 @@ export const FormBuilderTab: React.FC<FormBuilderTabProps> = ({
                     type="button"
                     disabled={togglingId === ev.event_id}
                     onClick={() => void handleToggleStatus(ev)}
-                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200 transition-colors whitespace-nowrap disabled:opacity-50"
+                    className="btn-liquid btn-liquid-subtle inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold whitespace-nowrap disabled:opacity-50"
                   >
                     {togglingId === ev.event_id ? (
-                      <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                      <DotsWaveLoader />
                     ) : (
                       <Power className="w-3.5 h-3.5 shrink-0" />
                     )}
-                    <span>{ev.is_active ? 'Nonaktifkan' : 'Aktifkan'}</span>
+                    <span>{ev.is_active ? 'Tutup' : 'Buka'}</span>
                   </button>
 
                   <button
@@ -1092,10 +1449,10 @@ export const FormBuilderTab: React.FC<FormBuilderTabProps> = ({
                       setFullZoomPaste('');
                       setEditingEvent(JSON.parse(JSON.stringify(ev)) as ZoomEventSchema);
                     }}
-                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 hover:opacity-90 text-xs font-semibold transition-opacity whitespace-nowrap"
+                    className="btn-liquid btn-liquid-dark inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold whitespace-nowrap"
                   >
                     <Edit3 className="w-3.5 h-3.5 shrink-0" />
-                    <span>Edit Form</span>
+                    <span>Ubah</span>
                   </button>
 
                   <button
@@ -1106,7 +1463,7 @@ export const FormBuilderTab: React.FC<FormBuilderTabProps> = ({
                     className="ml-auto inline-flex items-center justify-center p-2 rounded-lg border border-red-200 dark:border-red-900/60 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 disabled:opacity-50 transition-colors"
                   >
                     {deletingId === ev.event_id ? (
-                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      <DotsWaveLoader />
                     ) : (
                       <Trash2 className="w-3.5 h-3.5" />
                     )}
@@ -1136,18 +1493,18 @@ export const FormBuilderTab: React.FC<FormBuilderTabProps> = ({
                           : 'text-slate-400 font-medium'
                       }
                     >
-                      {ev.is_active ? 'Aktif' : 'Nonaktif'}
+                      {ev.is_active ? 'Dibuka' : 'Ditutup'}
                     </span>
                     <span aria-hidden="true">·</span>
                     <span className="tabular-nums">{ev.fields.length} pertanyaan</span>
                     <span aria-hidden="true">·</span>
-                    <span className="tabular-nums">{pendaftar} pendaftar</span>
+                    <span className="tabular-nums">{pendaftar} peserta hadir</span>
                   </div>
                   <h3 className="text-base font-bold text-slate-900 dark:text-slate-100 truncate">
                     {ev.title}
                   </h3>
                   <p className="text-xs font-mono-tabular text-slate-500 dark:text-slate-400 truncate">
-                    Template: {ev.rename_template}
+                    Nama Zoom: {ev.rename_template}
                   </p>
                 </div>
 
@@ -1155,17 +1512,17 @@ export const FormBuilderTab: React.FC<FormBuilderTabProps> = ({
                   <button
                     type="button"
                     onClick={() => void handleCopyEventLink(ev.event_id)}
-                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200 transition-colors whitespace-nowrap"
+                    className="btn-liquid btn-liquid-subtle inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold whitespace-nowrap"
                   >
                     {copiedEventId === ev.event_id ? (
                       <>
                         <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
-                        <span>Link Disalin</span>
+                        <span>Tautan Disalin</span>
                       </>
                     ) : (
                       <>
                         <Copy className="w-3.5 h-3.5 shrink-0" />
-                        <span>Salin Link</span>
+                        <span>Salin Tautan</span>
                       </>
                     )}
                   </button>
@@ -1174,10 +1531,14 @@ export const FormBuilderTab: React.FC<FormBuilderTabProps> = ({
                     type="button"
                     disabled={togglingId === ev.event_id}
                     onClick={() => void handleToggleStatus(ev)}
-                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200 transition-colors whitespace-nowrap disabled:opacity-50"
+                    className="btn-liquid btn-liquid-subtle inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold whitespace-nowrap disabled:opacity-50"
                   >
-                    <Power className="w-3.5 h-3.5 shrink-0" />
-                    <span>{ev.is_active ? 'Nonaktifkan' : 'Aktifkan'}</span>
+                    {togglingId === ev.event_id ? (
+                      <DotsWaveLoader />
+                    ) : (
+                      <Power className="w-3.5 h-3.5 shrink-0" />
+                    )}
+                    <span>{ev.is_active ? 'Tutup' : 'Buka'}</span>
                   </button>
 
                   <button
@@ -1187,10 +1548,10 @@ export const FormBuilderTab: React.FC<FormBuilderTabProps> = ({
                       setFullZoomPaste('');
                       setEditingEvent(JSON.parse(JSON.stringify(ev)) as ZoomEventSchema);
                     }}
-                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 hover:opacity-90 text-xs font-semibold transition-opacity whitespace-nowrap"
+                    className="btn-liquid btn-liquid-dark inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold whitespace-nowrap"
                   >
                     <Edit3 className="w-3.5 h-3.5 shrink-0" />
-                    <span>Edit Form</span>
+                    <span>Ubah</span>
                   </button>
 
                   <button
@@ -1201,7 +1562,7 @@ export const FormBuilderTab: React.FC<FormBuilderTabProps> = ({
                     className="inline-flex items-center justify-center p-2 rounded-lg border border-red-200 dark:border-red-900/60 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 disabled:opacity-50 transition-colors"
                   >
                     {deletingId === ev.event_id ? (
-                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      <DotsWaveLoader />
                     ) : (
                       <Trash2 className="w-3.5 h-3.5" />
                     )}

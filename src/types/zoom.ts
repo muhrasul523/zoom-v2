@@ -11,11 +11,12 @@ export interface FormFieldSchema {
   placeholder: string;
   options: string[];
   parent_field_key: string;
+  auto_uppercase?: boolean;
 }
 
 /**
- * Mapping cascading dependent options sesuai struktur Code.gs:
- * { [field_key]: { [parent_value]: string[] } }
+ * Daftar pilihan bertingkat:
+ * { [kode_pertanyaan]: { [jawaban_pertanyaan_induk]: string[] } }
  */
 export type DependentOptionsMap = Record<string, Record<string, string[]>>;
 
@@ -44,6 +45,13 @@ export interface ParticipantRecord {
   notes: string;
   created_at: string;
   updated_at: string;
+}
+
+export interface BulkImportParticipantsResult {
+  ok: boolean;
+  inserted: number;
+  updated: number;
+  skipped: number;
 }
 
 export type JoinActionType = 'JOIN_FIRST' | 'REJOIN_UPDATE';

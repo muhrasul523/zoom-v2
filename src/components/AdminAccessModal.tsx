@@ -1,6 +1,7 @@
 import React from 'react';
-import { Eye, EyeOff, KeyRound, Loader2, X } from 'lucide-react';
+import { Eye, EyeOff, KeyRound, X } from 'lucide-react';
 import { zoomApi } from '../services/zoomApi';
+import { DotsWaveLoader } from './ui/LoadingEffects';
 
 interface AdminAccessModalProps {
   open: boolean;
@@ -33,7 +34,7 @@ export const AdminAccessModal: React.FC<AdminAccessModalProps> = ({
     e.preventDefault();
     const trimmed = code.trim();
     if (!trimmed) {
-      setError('Masukkan kode akses admin.');
+      setError('Masukkan kode masuk pengelola terlebih dahulu.');
       return;
     }
 
@@ -43,7 +44,7 @@ export const AdminAccessModal: React.FC<AdminAccessModalProps> = ({
       await zoomApi.verifyAdmin(trimmed);
       onAuthenticated(trimmed);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Kode akses admin tidak valid.');
+      setError(err instanceof Error ? err.message : 'Kode masuk tidak sesuai.');
     } finally {
       setLoading(false);
     }
@@ -67,16 +68,16 @@ export const AdminAccessModal: React.FC<AdminAccessModalProps> = ({
               id="admin-modal-title"
               className="text-lg font-bold text-slate-900 dark:text-slate-100"
             >
-              Akses Panel Admin
+              Masuk Ruang Pengelola
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              Masukkan kode akses yang tersimpan pada sheet SETTINGS untuk mengelola agenda dan rekap peserta.
+              Masukkan kode masuk admin untuk mengelola agenda pertemuan, daftar peserta, dan rekap kehadiran.
             </p>
           </div>
           <button
             type="button"
             onClick={onClose}
-            aria-label="Tutup modal"
+            aria-label="Tutup jendela"
             className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 transition-colors"
           >
             <X className="w-4 h-4" />
@@ -89,7 +90,7 @@ export const AdminAccessModal: React.FC<AdminAccessModalProps> = ({
               htmlFor="admin-access-code"
               className="block text-xs font-semibold text-slate-700 dark:text-slate-200"
             >
-              Kode Akses Admin
+              Kode Masuk Admin
             </label>
             <div className="relative">
               <KeyRound className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -102,7 +103,7 @@ export const AdminAccessModal: React.FC<AdminAccessModalProps> = ({
                   setCode(e.target.value);
                   if (error) setError(null);
                 }}
-                placeholder="Masukkan kode akses..."
+                placeholder="Masukkan kode masuk..."
                 className="glass-input w-full h-11 pl-10 pr-10 rounded-xl text-sm font-mono-tabular text-slate-900 dark:text-slate-100"
               />
               <button
@@ -130,10 +131,10 @@ export const AdminAccessModal: React.FC<AdminAccessModalProps> = ({
             <button
               type="submit"
               disabled={loading}
-              className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-sky-600 hover:bg-sky-700 disabled:opacity-60 text-white text-xs font-semibold transition-colors whitespace-nowrap"
+              className="btn-liquid btn-liquid-primary inline-flex items-center justify-center gap-2 px-5 py-2.5 text-xs font-semibold disabled:opacity-65 whitespace-nowrap"
             >
-              {loading && <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />}
-              <span>Verifikasi &amp; Masuk</span>
+              {loading ? <DotsWaveLoader /> : null}
+              <span>{loading ? 'Memeriksa' : 'Masuk'}</span>
             </button>
           </div>
         </form>

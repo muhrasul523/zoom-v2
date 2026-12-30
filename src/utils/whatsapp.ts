@@ -6,13 +6,23 @@ export interface WhatsAppValidationResult {
 export const WA_STRICT_REGEX = /^628\d{7,13}$/;
 
 /**
- * Membersihkan input nomor WhatsApp secara ketat:
- * - Menghapus semua huruf, spasi, +, -, titik, dan simbol non-angka.
- * - Mengonversi awalan 08... atau 8... atau 0062... secara otomatis menjadi 628...
- * - Membatasi panjang maksimal 16 digit.
+ * Membersihkan nomor WhatsApp secara ketat:
+ * - Menghapus semua huruf, spasi, +, -, titik, dan tanda baca lainnya.
+ * - Mengubah awalan 08..., 8..., atau 0062... otomatis menjadi 628...
+ * - Membatasi panjang maksimal 16 angka.
  */
 export function sanitizeWhatsAppInput(raw: string): string {
-  let digits = raw.replace(/\D/g, '');
+  const cleanedRaw = String(raw || '').trim();
+  // Tangani jika dari Excel terformat notasi ilmiah seperti 6.28123E+12
+  let source = cleanedRaw;
+  if (/^\d+[.,]\d+[eE]\+\d+$/.test(cleanedRaw)) {
+    const normalizedNum = Number(cleanedRaw.replace(',', '.'));
+    if (Number.isFinite(normalizedNum)) {
+      source = normalizedNum.toFixed(0);
+    }
+  }
+
+  let digits = source.replace(/\D/g, '');
 
   if (digits.startsWith('0062')) {
     digits = digits.slice(2);
@@ -26,7 +36,7 @@ export function sanitizeWhatsAppInput(raw: string): string {
 }
 
 /**
- * Validasi ketat format nomor WhatsApp 628... (10 hingga 16 digit angka murni).
+ * Memeriksa kelengkapan nomor WhatsApp format 628... (10 hingga 16 angka).
  */
 export function validateWhatsAppNumber(value: string): WhatsAppValidationResult {
   if (!value) {
@@ -39,35 +49,35 @@ export function validateWhatsAppNumber(value: string): WhatsAppValidationResult 
   if (/[^0-9]/.test(value)) {
     return {
       valid: false,
-      error: 'Hanya boleh angka murni tanpa spasi, tanda +, strip, atau huruf.',
+      error: 'Masukkan angka saja tanpa spasi, tanda +, strip, atau huruf.',
     };
   }
 
   if (!value.startsWith('628')) {
     return {
       valid: false,
-      error: 'Nomor WhatsApp wajib diawali 628 (contoh: 6281234567890).',
+      error: 'Nomor WhatsApp harus diawali 628 (contoh: 6281234567890).',
     };
   }
 
   if (value.length < 10) {
     return {
       valid: false,
-      error: 'Nomor WhatsApp minimal 10 digit.',
+      error: 'Nomor WhatsApp minimal 10 angka.',
     };
   }
 
   if (value.length > 16) {
     return {
       valid: false,
-      error: 'Nomor WhatsApp maksimal 16 digit.',
+      error: 'Nomor WhatsApp maksimal 16 angka.',
     };
   }
 
   if (!WA_STRICT_REGEX.test(value)) {
     return {
       valid: false,
-      error: 'Format nomor WhatsApp tidak valid. Gunakan format 628xxxxxxxxxx.',
+      error: 'Periksa kembali nomor WhatsApp Anda. Gunakan awalan 628.',
     };
   }
 

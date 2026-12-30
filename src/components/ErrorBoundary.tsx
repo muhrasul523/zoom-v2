@@ -3,7 +3,6 @@ import { AlertTriangle, RotateCcw } from 'lucide-react';
 
 interface ErrorBoundaryState {
   hasError: boolean;
-  errorMessage: string;
 }
 
 export class ErrorBoundary extends React.Component<
@@ -12,18 +11,17 @@ export class ErrorBoundary extends React.Component<
 > {
   constructor(props: { children: React.ReactNode }) {
     super(props);
-    this.state = { hasError: false, errorMessage: '' };
+    this.state = { hasError: false };
   }
 
-  static getDerivedStateFromError(error: Error): ErrorBoundaryState {
+  static getDerivedStateFromError(): ErrorBoundaryState {
     return {
       hasError: true,
-      errorMessage: error?.message || 'Terjadi kesalahan yang tidak terduga pada halaman.',
     };
   }
 
   componentDidCatch(error: Error, info: React.ErrorInfo): void {
-    console.error('RuangZoom ErrorBoundary:', error, info);
+    console.error(error, info);
   }
 
   handleReload = (): void => {
@@ -40,10 +38,10 @@ export class ErrorBoundary extends React.Component<
             </div>
             <div className="space-y-1.5">
               <h1 className="text-lg font-semibold text-slate-900 dark:text-slate-100">
-                Terjadi Gangguan Tampilan
+                Halaman Perlu Dimuat Ulang
               </h1>
               <p className="text-sm text-slate-600 dark:text-slate-400">
-                {this.state.errorMessage}
+                Tampilan mengalami kendala sementara. Silakan tekan tombol di bawah ini untuk membuka ulang halaman.
               </p>
             </div>
             <button

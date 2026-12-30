@@ -5,10 +5,10 @@ export interface ParsedOptionItem {
 }
 
 /**
- * Mengurai format opsi pilihan yang mendukung alias nama Zoom:
- * - "DPW Aceh" -> { label: "DPW Aceh", zoomValue: "DPW Aceh" }
- * - "Sulawesi Selatan | SULSEL" -> { label: "Sulawesi Selatan", zoomValue: "SULSEL" }
- * - "{Sulawesi Selatan} {SULSEL}" -> { label: "Sulawesi Selatan", zoomValue: "SULSEL" }
+ * Mengurai format pilihan yang mendukung singkatan nama di Zoom:
+ * - "DPW Aceh" -> tampil "DPW Aceh", di Zoom "DPW Aceh"
+ * - "Sulawesi Selatan | SULSEL" -> tampil "Sulawesi Selatan", di Zoom "SULSEL"
+ * - "{Sulawesi Selatan} {SULSEL}" -> tampil "Sulawesi Selatan", di Zoom "SULSEL"
  */
 export function parseOptionEntry(rawEntry: string): ParsedOptionItem {
   const text = String(rawEntry || '').trim();
@@ -42,7 +42,7 @@ export function parseOptionEntry(rawEntry: string): ParsedOptionItem {
 }
 
 /**
- * Ekstrak otomatis Base URL, Meeting ID, dan Passcode (pwd) dari tautan Zoom lengkap
+ * Mengambil bagian tautan ruang Zoom dan kode sandi dari tautan lengkap
  * seperti: https://telkomsel.zoom.us/j/93256699072?pwd=HQxlO6ku9T4vWgLpo8vMQrJH08UYLo.1#success
  */
 export function extractZoomLinkParts(fullUrl: string): {
@@ -71,7 +71,7 @@ export function extractZoomLinkParts(fullUrl: string): {
 }
 
 /**
- * Menyusun nama tampilan Zoom dari template agenda (mendukung {{field_key}} maupun {field_key}).
+ * Menyusun nama tampilan Zoom dari format agenda (mendukung {{kode}} maupun {kode}).
  */
 export function renderDisplayName(
   template: string,
@@ -97,7 +97,7 @@ export function renderDisplayName(
 }
 
 /**
- * Membangun URL Zoom format Telkomsel:
+ * Menyusun tautan masuk Zoom Telkomsel dengan nama otomatis:
  * https://telkomsel.zoom.us/j/93256699072?pwd=XXX&uname=DPW+Aceh+-+M+Hatta#success
  */
 export function buildTelkomselZoomUrl(
@@ -153,7 +153,7 @@ export function buildTelkomselZoomUrl(
 }
 
 /**
- * Format ISO timestamp ke tampilan waktu lokal Indonesia yang rapi.
+ * Mengubah waktu ke format tampilan lokal Indonesia yang rapi.
  */
 export function formatDateTimeID(isoString: string): string {
   if (!isoString) return '—';
@@ -169,7 +169,64 @@ export function formatDateTimeID(isoString: string): string {
 }
 
 /**
- * Export tabel ke CSV UTF-8 BOM (aman untuk Excel & nomor WA 628...).
+ * Membaca isi berkas CSV (dari Excel Indonesia bertanda titik koma ';' maupun koma ',').
+ */
+export function parseCsvRows(rawText: string): string[][] {
+  const text = String(rawText || '').replace(/^\uFEFF/, '');
+  const firstLine = text.split(/\r?\n/)[0] || '';
+  const semicolonCount = (firstLine.match(/;/g) || []).length;
+  const commaCount = (firstLine.match(/,/g) || []).length;
+  const delimiter = semicolonCount > commaCount ? ';' : ',';
+
+  const rows: string[][] = [];
+  let currentRow: string[] = [];
+  let currentCell = '';
+  let inQuotes = false;
+
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    const next = text[i + 1];
+
+    if (inQuotes) {
+      if (ch === '"' && next === '"') {
+        currentCell += '"';
+        i++;
+      } else if (ch === '"') {
+        inQuotes = false;
+      } else {
+        currentCell += ch;
+      }
+    } else if (ch === '"') {
+      inQuotes = true;
+    } else if (ch === delimiter) {
+      currentRow.push(currentCell.trim());
+      currentCell = '';
+    } else if (ch === '\r' && next === '\n') {
+      currentRow.push(currentCell.trim());
+      rows.push(currentRow);
+      currentRow = [];
+      currentCell = '';
+      i++;
+    } else if (ch === '\n' || ch === '\r') {
+      currentRow.push(currentCell.trim());
+      rows.push(currentRow);
+      currentRow = [];
+      currentCell = '';
+    } else {
+      currentCell += ch;
+    }
+  }
+
+  if (currentCell.length > 0 || currentRow.length > 0) {
+    currentRow.push(currentCell.trim());
+    rows.push(currentRow);
+  }
+
+  return rows.filter((row) => row.some((cell) => cell.trim() !== ''));
+}
+
+/**
+ * Unduh berkas CSV UTF-8 BOM yang rapi dibuka di Microsoft Excel.
  */
 export function downloadCsvFile(
   filename: string,
@@ -178,7 +235,7 @@ export function downloadCsvFile(
 ): void {
   const escapeCell = (val: string | number): string => {
     const str = String(val ?? '');
-    if (/[",\n\r]/.test(str)) {
+    if (/[",\n\r;]/.test(str)) {
       return `"${str.replace(/"/g, '""')}"`;
     }
     return str;
