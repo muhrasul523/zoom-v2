@@ -56,10 +56,20 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     eventId: string;
     nonce: number;
   } | null>(null);
+  const [pendingRecapTarget, setPendingRecapTarget] = React.useState<{
+    eventId: string;
+    nonce: number;
+  } | null>(null);
 
   const handleOpenImportForEvent = (eventId: string) => {
     setPendingImportTarget({ eventId, nonce: Date.now() });
     setActiveTab('participants');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleOpenRecapForEvent = (eventId: string) => {
+    setPendingRecapTarget({ eventId, nonce: Date.now() });
+    setActiveTab('recap');
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
@@ -240,6 +250,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               registrations={registrations}
               onRefreshAll={onRefreshAll}
               onOpenImportForEvent={handleOpenImportForEvent}
+              onOpenRecapForEvent={handleOpenRecapForEvent}
             />
           )}
           {activeTab === 'participants' && (
@@ -257,6 +268,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               events={events}
               initialRegistrations={registrations}
               initialHistory={history}
+              focusTarget={pendingRecapTarget}
             />
           )}
           {activeTab === 'settings' && (

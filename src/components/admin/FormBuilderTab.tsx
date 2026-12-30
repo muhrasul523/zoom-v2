@@ -16,6 +16,7 @@ import {
   Save,
   Trash2,
   Upload,
+  Users,
 } from 'lucide-react';
 import type {
   DependentOptionsMap,
@@ -41,6 +42,7 @@ interface FormBuilderTabProps {
   registrations: RegistrationRecord[];
   onRefreshAll: () => Promise<void>;
   onOpenImportForEvent?: (eventId: string) => void;
+  onOpenRecapForEvent?: (eventId: string) => void;
 }
 
 /**
@@ -124,6 +126,7 @@ export const FormBuilderTab: React.FC<FormBuilderTabProps> = ({
   registrations,
   onRefreshAll,
   onOpenImportForEvent,
+  onOpenRecapForEvent,
 }) => {
   const [viewMode, setViewMode] = React.useState<'gallery' | 'list'>('gallery');
   const [editingEvent, setEditingEvent] = React.useState<ZoomEventSchema | null>(null);
@@ -1774,6 +1777,17 @@ export const FormBuilderTab: React.FC<FormBuilderTabProps> = ({
                     )}
                   </button>
 
+                  {onOpenRecapForEvent && (
+                    <button
+                      type="button"
+                      onClick={() => onOpenRecapForEvent(ev.event_id)}
+                      className="btn-liquid btn-liquid-subtle inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-sky-700 dark:text-sky-300 whitespace-nowrap"
+                    >
+                      <Users className="w-3.5 h-3.5 shrink-0" />
+                      <span>Rincian Peserta</span>
+                    </button>
+                  )}
+
                   {onOpenImportForEvent && (
                     <button
                       type="button"
@@ -1883,6 +1897,17 @@ export const FormBuilderTab: React.FC<FormBuilderTabProps> = ({
                       </>
                     )}
                   </button>
+
+                  {onOpenRecapForEvent && (
+                    <button
+                      type="button"
+                      onClick={() => onOpenRecapForEvent(ev.event_id)}
+                      className="btn-liquid btn-liquid-subtle inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-sky-700 dark:text-sky-300 whitespace-nowrap"
+                    >
+                      <Users className="w-3.5 h-3.5 shrink-0" />
+                      <span>Rincian Peserta</span>
+                    </button>
+                  )}
 
                   {onOpenImportForEvent && (
                     <button
