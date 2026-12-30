@@ -1,3 +1,5 @@
+import type { DependentOptionsMap, FormFieldSchema } from '../types/zoom';
+
 export interface ParsedOptionItem {
   label: string;
   zoomValue: string;
@@ -42,6 +44,56 @@ export function parseOptionEntry(rawEntry: string): ParsedOptionItem {
 }
 
 /**
+ * Mengambil daftar pilihan lanjutan untuk nilai induk tertentu (tidak sensitif huruf besar/kecil).
+ */
+export function getDependentOptionsForParent(
+  dependentOptions: DependentOptionsMap | undefined,
+  fieldKey: string,
+  parentValue: string
+): string[] {
+  const cleanParent = String(parentValue || '').trim();
+  if (!cleanParent) return [];
+  const byParent = dependentOptions?.[fieldKey] || {};
+  const matchedKey = Object.keys(byParent).find(
+    (k) => k.trim().toLowerCase() === cleanParent.toLowerCase()
+  );
+  if (!matchedKey) return [];
+  return (byParent[matchedKey] || []).map((item) => String(item || '').trim()).filter(Boolean);
+}
+
+/**
+ * Menentukan apakah sebuah pertanyaan aktif dan perlu ditampilkan/wajib diisi.
+ * Jika pertanyaan mengikuti pertanyaan lain:
+ * - Induknya harus aktif dan sudah dipilih oleh peserta, DAN
+ * - Harus tersedia minimal 1 pilihan lanjutan untuk jawaban induk tersebut.
+ * Jika tidak ada pilihan lanjutan, pertanyaan ini beserta seluruh turunannya otomatis disembunyikan.
+ */
+export function isFieldActiveForAnswers(
+  field: FormFieldSchema,
+  allFields: FormFieldSchema[],
+  dependentOptions: DependentOptionsMap | undefined,
+  answers: Record<string, string>,
+  visited: Set<string> = new Set()
+): boolean {
+  if (!field.parent_field_key) return true;
+  if (visited.has(field.field_key)) return false;
+  visited.add(field.field_key);
+
+  const parentField = allFields.find((f) => f.field_key === field.parent_field_key);
+  if (!parentField) return true;
+
+  if (!isFieldActiveForAnswers(parentField, allFields, dependentOptions, answers, visited)) {
+    return false;
+  }
+
+  const parentVal = String(answers[parentField.field_key] || '').trim();
+  if (!parentVal) return false;
+
+  const available = getDependentOptionsForParent(dependentOptions, field.field_key, parentVal);
+  return available.length > 0;
+}
+
+/**
  * Mengambil bagian tautan ruang Zoom dan kode sandi dari tautan lengkap
  * seperti: https://telkomsel.zoom.us/j/93256699072?pwd=HQxlO6ku9T4vWgLpo8vMQrJH08UYLo.1#success
  */
@@ -71,7 +123,9 @@ export function extractZoomLinkParts(fullUrl: string): {
 }
 
 /**
- * Menyusun nama tampilan Zoom dari format agenda (mendukung {{kode}} maupun {kode}).
+ * Menyusun nama tampilan Zoom dari format agenda (mendukung 1 s.d. 5+ variabel {{kode}} maupun {kode}).
+ * Otomatis merapikan pemisah kosong (mis. "- | -", "-  -", "(DPP - )", pemisah di awal/akhir)
+ * agar nama Zoom selalu bersih saat pertanyaan lanjutan tidak muncul/kosong.
  */
 export function renderDisplayName(
   template: string,
@@ -80,16 +134,36 @@ export function renderDisplayName(
 ): string {
   const tpl = template?.trim() || '{{nama}}';
 
-  const rendered = tpl
-    .replace(/\{\{?\s*([a-zA-Z0-9_]+)\s*\}?\}/g, (_, key: string) => {
-      if (key === 'wa_number') return waNumber;
-      return (answers[key] || '').trim();
-    })
-    .replace(/\(\s*\)/g, '')
-    .replace(/\[\s*\]/g, '')
-    .replace(/\s+-\s+-/g, ' - ')
-    .replace(/^\s*[-_/|·]+\s*/, '')
-    .replace(/\s*[-_/|·]+\s*$/, '')
+  let rendered = tpl.replace(/\{\{?\s*([a-zA-Z0-9_]+)\s*\}?\}/g, (_, key: string) => {
+    if (key === 'wa_number') return waNumber;
+    return (answers[key] || '').trim();
+  });
+
+  // Rapikan tanda pemisah yang menggantung di tepi kurung serta kurung kosong
+  for (let i = 0; i < 3; i++) {
+    rendered = rendered
+      .replace(/\(\s*[-–—|/,·:]+\s*/g, '(')
+      .replace(/\s*[-–—|/,·:]+\s*\)/g, ')')
+      .replace(/\[\s*[-–—|/,·:]+\s*/g, '[')
+      .replace(/\s*[-–—|/,·:]+\s*\]/g, ']')
+      .replace(/\(\s*\)/g, '')
+      .replace(/\[\s*\]/g, '');
+  }
+
+  // Gabungkan rangkaian pemisah berdekatan (contoh: " -  -  | ", " - | - ", " -  - ")
+  rendered = rendered.replace(
+    /\s*([-–—|/,·])\s*(?:[-–—|/,·]\s*)+/g,
+    (cluster) => {
+      if (cluster.includes('|')) return ' | ';
+      if (cluster.includes('/')) return ' / ';
+      return ' - ';
+    }
+  );
+
+  // Hapus pemisah menggantung di paling awal atau paling akhir
+  rendered = rendered
+    .replace(/^\s*[-–—|/,·:_]+\s*/, '')
+    .replace(/\s*[-–—|/,·:_]+\s*$/, '')
     .replace(/\s{2,}/g, ' ')
     .trim();
 

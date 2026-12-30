@@ -753,6 +753,20 @@ function handleSubmitRegistration_(payload) {
   var zoomValueAnswers = {};
 
   eventSchema.fields.forEach(function (field) {
+    var isActive = isFieldActiveForAnswers_(
+      field,
+      eventSchema.fields,
+      eventSchema.dependent_options,
+      answers,
+      {}
+    );
+
+    if (!isActive) {
+      cleanAnswers[field.field_key] = '';
+      zoomValueAnswers[field.field_key] = '';
+      return;
+    }
+
     var rawVal = answers[field.field_key];
     var strVal = rawVal !== undefined && rawVal !== null ? String(rawVal).trim() : '';
 
@@ -768,8 +782,11 @@ function handleSubmitRegistration_(payload) {
 
     if (strVal && field.parent_field_key) {
       var parentVal = String(answers[field.parent_field_key] || '').trim();
-      var depMap = eventSchema.dependent_options[field.field_key] || {};
-      var allowedRaw = depMap[parentVal] || [];
+      var allowedRaw = getDependentOptionsForParent_(
+        eventSchema.dependent_options,
+        field.field_key,
+        parentVal
+      );
       if (allowedRaw.length > 0) {
         var matchedOpt = findParsedOptionMatch_(allowedRaw, strVal);
         if (!matchedOpt) {
@@ -1465,18 +1482,74 @@ function buildFullEventsList_(onlyActive) {
     });
 }
 
+function getDependentOptionsForParent_(dependentOptions, fieldKey, parentValue) {
+  var cleanParent = String(parentValue || '').trim().toLowerCase();
+  if (!cleanParent || !dependentOptions) return [];
+  var depMap = dependentOptions[fieldKey] || {};
+  var keys = Object.keys(depMap);
+  for (var i = 0; i < keys.length; i++) {
+    if (String(keys[i] || '').trim().toLowerCase() === cleanParent) {
+      return (depMap[keys[i]] || [])
+        .map(function (item) {
+          return String(item || '').trim();
+        })
+        .filter(Boolean);
+    }
+  }
+  return [];
+}
+
+function isFieldActiveForAnswers_(field, allFields, dependentOptions, answers, visited) {
+  if (!field.parent_field_key) return true;
+  if (visited[field.field_key]) return false;
+  visited[field.field_key] = true;
+
+  var parentField = null;
+  for (var i = 0; i < allFields.length; i++) {
+    if (allFields[i].field_key === field.parent_field_key) {
+      parentField = allFields[i];
+      break;
+    }
+  }
+  if (!parentField) return true;
+
+  if (!isFieldActiveForAnswers_(parentField, allFields, dependentOptions, answers, visited)) {
+    return false;
+  }
+
+  var parentVal = String(answers[parentField.field_key] || '').trim();
+  if (!parentVal) return false;
+
+  var available = getDependentOptionsForParent_(dependentOptions, field.field_key, parentVal);
+  return available.length > 0;
+}
+
 function buildDisplayName_(template, answers, waNumber) {
   var tpl = String(template || '{{nama}}');
   var result = tpl.replace(/\{\{?\s*([a-zA-Z0-9_]+)\s*\}?\}/g, function (_, key) {
     if (key === 'wa_number') return waNumber;
     return answers[key] ? String(answers[key]).trim() : '';
   });
+
+  for (var i = 0; i < 3; i++) {
+    result = result
+      .replace(/\(\s*[-–—|\/,·:]+\s*/g, '(')
+      .replace(/\s*[-–—|\/,·:]+\s*\)/g, ')')
+      .replace(/\[\s*[-–—|\/,·:]+\s*/g, '[')
+      .replace(/\s*[-–—|\/,·:]+\s*\]/g, ']')
+      .replace(/\(\s*\)/g, '')
+      .replace(/\[\s*\]/g, '');
+  }
+
+  result = result.replace(/\s*([-–—|\/,·])\s*(?:[-–—|\/,·]\s*)+/g, function (cluster) {
+    if (cluster.indexOf('|') !== -1) return ' | ';
+    if (cluster.indexOf('/') !== -1) return ' / ';
+    return ' - ';
+  });
+
   result = result
-    .replace(/\(\s*\)/g, '')
-    .replace(/\[\s*\]/g, '')
-    .replace(/\s+-\s+-/g, ' - ')
-    .replace(/^\s*[-_\/|]+\s*/g, '')
-    .replace(/\s*[-_\/|]+\s*$/g, '')
+    .replace(/^\s*[-–—|\/,·:_]+\s*/g, '')
+    .replace(/\s*[-–—|\/,·:_]+\s*$/g, '')
     .replace(/\s{2,}/g, ' ')
     .trim();
 

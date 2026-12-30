@@ -28,6 +28,7 @@ import { zoomApi } from '../../services/zoomApi';
 import {
   buildTelkomselZoomUrl,
   extractZoomLinkParts,
+  getDependentOptionsForParent,
   parseOptionEntry,
   renderDisplayName,
 } from '../../utils/zoomLink';
@@ -142,6 +143,13 @@ export const FormBuilderTab: React.FC<FormBuilderTabProps> = ({
   const [bulkFieldKey, setBulkFieldKey] = React.useState<string | null>(null);
   const [bulkText, setBulkText] = React.useState<string>('');
   const [manualCategoryInput, setManualCategoryInput] = React.useState<Record<string, string>>({});
+  const [presetVarTab, setPresetVarTab] = React.useState<number>(2);
+
+  React.useEffect(() => {
+    if (!editingEvent) return;
+    const clamped = Math.min(Math.max(editingEvent.fields.length, 1), 5);
+    setPresetVarTab(clamped);
+  }, [editingEvent?.event_id, editingEvent?.fields.length]);
 
   const regCountByEvent = React.useMemo(() => {
     const counts: Record<string, number> = {};
@@ -462,8 +470,8 @@ export const FormBuilderTab: React.FC<FormBuilderTabProps> = ({
     }
   };
 
-  const liveExampleZoomName = React.useMemo(() => {
-    if (!editingEvent) return '';
+  const sampleAnswersForBuilder = React.useMemo(() => {
+    if (!editingEvent) return { labels: {} as Record<string, string>, zoom: {} as Record<string, string> };
     const sampleAnswers: Record<string, string> = {};
     const sampleLabels: Record<string, string> = {};
 
@@ -480,7 +488,7 @@ export const FormBuilderTab: React.FC<FormBuilderTabProps> = ({
         const parentLbl = sampleLabels[f.parent_field_key] || '';
         const matchingKey =
           Object.keys(depMap).find((k) => k.toLowerCase() === parentLbl.toLowerCase()) ||
-          Object.keys(depMap)[0] ||
+          Object.keys(depMap).find((k) => (depMap[k] || []).some((x) => x.trim())) ||
           '';
         const depList = (matchingKey ? depMap[matchingKey] || [] : [])
           .map((s) => s.trim())
@@ -509,8 +517,18 @@ export const FormBuilderTab: React.FC<FormBuilderTabProps> = ({
       sampleLabels[f.field_key] = sampleLabel;
       sampleAnswers[f.field_key] = sampleZoom;
     });
-    return renderDisplayName(editingEvent.rename_template, sampleAnswers, '6281234567890');
+
+    return { labels: sampleLabels, zoom: sampleAnswers };
   }, [editingEvent]);
+
+  const liveExampleZoomName = React.useMemo(() => {
+    if (!editingEvent) return '';
+    return renderDisplayName(
+      editingEvent.rename_template,
+      sampleAnswersForBuilder.zoom,
+      '6281234567890'
+    );
+  }, [editingEvent, sampleAnswersForBuilder]);
 
   const liveExampleZoomUrl = React.useMemo(() => {
     if (!editingEvent || !liveExampleZoomName) return '';
@@ -520,6 +538,200 @@ export const FormBuilderTab: React.FC<FormBuilderTabProps> = ({
       liveExampleZoomName
     );
   }, [editingEvent, liveExampleZoomName]);
+
+  // Simulasi beberapa cabang otomatis (misal DPP tanpa lanjutan vs DPW 1 tingkat vs DPD lengkap)
+  const branchPreviewScenarios = React.useMemo(() => {
+    if (!editingEvent) return [] as Array<{ label: string; result: string }>;
+    const hasDependent = editingEvent.fields.some((f) => Boolean(f.parent_field_key));
+    if (!hasDependent) return [];
+
+    // Cari pertanyaan induk utama (punya anak tetapi tidak punya induk sendiri)
+    const childParentKeys = new Set(
+      editingEvent.fields.map((f) => f.parent_field_key).filter(Boolean)
+    );
+    const rootChoiceField = editingEvent.fields.find(
+      (f) => !f.parent_field_key && childParentKeys.has(f.field_key)
+    );
+    if (!rootChoiceField) return [];
+
+    const rootOptions = (rootChoiceField.options || [])
+      .map((s) => s.trim())
+      .filter(Boolean)
+      .map(parseOptionEntry);
+    if (rootOptions.length === 0) return [];
+
+    const simulateForRoot = (rootOpt: { label: string; zoomValue: string }) => {
+      const simLabels: Record<string, string> = {};
+      const simZoom: Record<string, string> = {};
+      let activeBranchDepth = 1;
+
+      editingEvent.fields.forEach((f) => {
+        if (f.field_key === rootChoiceField.field_key) {
+          simLabels[f.field_key] = rootOpt.label;
+          simZoom[f.field_key] = rootOpt.zoomValue;
+          return;
+        }
+        if (!f.parent_field_key) {
+          simLabels[f.field_key] = sampleAnswersForBuilder.labels[f.field_key] || '';
+          simZoom[f.field_key] = sampleAnswersForBuilder.zoom[f.field_key] || '';
+          return;
+        }
+        const parentVal = simLabels[f.parent_field_key] || '';
+        if (!parentVal) {
+          simLabels[f.field_key] = '';
+          simZoom[f.field_key] = '';
+          return;
+        }
+        const depOpts = getDependentOptionsForParent(
+          editingEvent.dependent_options,
+          f.field_key,
+          parentVal
+        );
+        if (depOpts.length > 0) {
+          const parsed = parseOptionEntry(depOpts[0]);
+          simLabels[f.field_key] = parsed.label;
+          simZoom[f.field_key] = parsed.zoomValue;
+          activeBranchDepth += 1;
+        } else {
+          simLabels[f.field_key] = '';
+          simZoom[f.field_key] = '';
+        }
+      });
+
+      return {
+        rootLabel: rootOpt.label,
+        depth: activeBranchDepth,
+        rendered: renderDisplayName(editingEvent.rename_template, simZoom, '6281234567890'),
+      };
+    };
+
+    const simulations = rootOptions.map(simulateForRoot);
+    // Ambil maksimal 3 contoh dengan kedalaman cabang berbeda (mis. tanpa lanjutan, 1 lanjutan, penuh)
+    const pickedByDepth = new Map<number, { rootLabel: string; depth: number; rendered: string }>();
+    simulations.forEach((sim) => {
+      if (!pickedByDepth.has(sim.depth)) {
+        pickedByDepth.set(sim.depth, sim);
+      }
+    });
+
+    const sorted = Array.from(pickedByDepth.values())
+      .sort((a, b) => a.depth - b.depth)
+      .slice(0, 3);
+
+    if (sorted.length <= 1) return [];
+
+    return sorted.map((s) => ({
+      label:
+        s.depth === 1
+          ? `Jika pilih "${s.rootLabel}" (tanpa lanjutan)`
+          : `Jika pilih "${s.rootLabel}" (${s.depth} bagian terisi)`,
+      result: s.rendered,
+    }));
+  }, [editingEvent, sampleAnswersForBuilder]);
+
+  // Preset format nama Zoom siap pakai untuk 1 s.d. 5 variabel
+  const formatPresetsForActiveTab = React.useMemo(() => {
+    if (!editingEvent) {
+      return [] as Array<{
+        title: string;
+        template: string;
+        preview: string;
+        ready: boolean;
+      }>;
+    }
+
+    const fields = editingEvent.fields;
+    const ready = fields.length >= presetVarTab;
+
+    // Utamakan kolom nama diletakkan sesuai kebiasaan Zoom (di belakang setelah asal/unit, atau di depan)
+    const nameField =
+      fields.find((f) => f.field_key === 'nama') ||
+      fields.find((f) => f.field_type === 'text') ||
+      fields[0];
+    const otherFields = fields.filter((f) => f.field_id !== nameField?.field_id);
+
+    const demoKeys = ['nama', 'unit', 'provinsi', 'kabupaten', 'jabatan'];
+    const demoAnswers: Record<string, string> = {
+      nama: 'M Hatta',
+      unit: 'DPD',
+      provinsi: 'Sulawesi Selatan',
+      kabupaten: 'Makassar',
+      jabatan: 'Ketua',
+    };
+
+    const nameKey = ready && nameField ? nameField.field_key : demoKeys[0];
+    const pickedOthers: string[] = [];
+    for (let i = 0; i < presetVarTab - 1; i++) {
+      if (ready && otherFields[i]) {
+        pickedOthers.push(otherFields[i].field_key);
+      } else {
+        pickedOthers.push(demoKeys[i + 1] || `pertanyaan_${i + 2}`);
+      }
+    }
+
+    const previewAnswers = ready ? sampleAnswersForBuilder.zoom : demoAnswers;
+    const makeItem = (title: string, template: string) => ({
+      title,
+      template,
+      preview: renderDisplayName(template, previewAnswers, '6281234567890'),
+      ready,
+    });
+
+    if (presetVarTab === 1) {
+      const items = [makeItem('Nama Saja', `{{${nameKey}}}`)];
+      if (ready && fields[0] && fields[0].field_key !== nameKey) {
+        items.push(makeItem(`Hanya ${fields[0].label || 'Pertanyaan 1'}`, `{{${fields[0].field_key}}}`));
+      }
+      return items;
+    }
+
+    const joinedDash = pickedOthers.map((k) => `{{${k}}}`).join(' - ');
+
+    if (presetVarTab === 2) {
+      return [
+        makeItem('Asal | Nama', `${joinedDash} | {{${nameKey}}}`),
+        makeItem('Asal - Nama', `${joinedDash} - {{${nameKey}}}`),
+        makeItem('Nama (Asal)', `{{${nameKey}}} (${joinedDash})`),
+      ];
+    }
+
+    return [
+      makeItem(`Asal (${presetVarTab - 1} bagian) | Nama`, `${joinedDash} | {{${nameKey}}}`),
+      makeItem('Semua Pemisah Strip (-)', `${joinedDash} - {{${nameKey}}}`),
+      makeItem('Nama di Depan', `{{${nameKey}}} | ${joinedDash}`),
+    ];
+  }, [editingEvent, presetVarTab, sampleAnswersForBuilder]);
+
+  const handleInsertTokenToTemplate = (token: string) => {
+    if (!editingEvent) return;
+    const current = editingEvent.rename_template || '';
+    const trimmedRight = current.replace(/\s+$/, '');
+
+    if (!trimmedRight) {
+      setEditingEvent({ ...editingEvent, rename_template: token });
+      return;
+    }
+
+    // Jika akhir template sudah berupa tanda pemisah (|, -, /, (, [), cukup tambahkan spasi sebelum variabel
+    const endsWithSeparator = /[-–—|/,:([]$/.test(trimmedRight);
+    const nextTpl = endsWithSeparator
+      ? `${trimmedRight}${/[([\]]$/.test(trimmedRight) ? '' : ' '}${token}`
+      : `${trimmedRight} - ${token}`;
+
+    setEditingEvent({ ...editingEvent, rename_template: nextTpl });
+  };
+
+  const handleAppendSeparatorToTemplate = (sep: '-' | '|') => {
+    if (!editingEvent) return;
+    const trimmedRight = (editingEvent.rename_template || '').replace(/\s+$/, '');
+    if (!trimmedRight) return;
+    // Ganti pemisah terakhir jika user menekan tombol pemisah dua kali
+    const cleaned = trimmedRight.replace(/\s*[-–—|]+\s*$/, '');
+    setEditingEvent({
+      ...editingEvent,
+      rename_template: `${cleaned} ${sep} `,
+    });
+  };
 
   if (editingEvent) {
     return (
@@ -625,19 +837,6 @@ export const FormBuilderTab: React.FC<FormBuilderTabProps> = ({
             />
           </div>
 
-          <div className="space-y-1.5 md:col-span-2 xl:col-span-3">
-            <label className="block text-xs font-semibold text-slate-700 dark:text-slate-200">
-              Keterangan Singkat
-            </label>
-            <textarea
-              rows={2}
-              value={editingEvent.description}
-              onChange={(e) => setEditingEvent({ ...editingEvent, description: e.target.value })}
-              placeholder="Informasi singkat yang tampil di atas halaman pendaftaran..."
-              className="glass-input w-full px-3.5 py-2.5 rounded-xl text-sm text-slate-900 dark:text-slate-100"
-            />
-          </div>
-
           {/* Tautan Zoom */}
           <div className="md:col-span-2 xl:col-span-3 p-4 rounded-2xl bg-slate-100/75 dark:bg-slate-800/45 border border-slate-200/80 dark:border-slate-700/70 space-y-3">
             <div className="space-y-1">
@@ -687,31 +886,45 @@ export const FormBuilderTab: React.FC<FormBuilderTabProps> = ({
           </div>
 
           {/* Format Nama Peserta di Zoom */}
-          <div className="space-y-2 md:col-span-2 xl:col-span-3">
+          <div className="space-y-3 md:col-span-2 xl:col-span-3 p-4 rounded-2xl bg-slate-100/65 dark:bg-slate-800/40 border border-slate-200/80 dark:border-slate-700/70">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <label className="block text-xs font-semibold text-slate-700 dark:text-slate-200">
-                Susunan Nama Peserta di Ruang Zoom <span className="text-red-500">*</span>
-              </label>
+              <div>
+                <label className="block text-xs font-bold text-slate-800 dark:text-slate-100">
+                  Susunan Nama Peserta di Ruang Zoom <span className="text-red-500">*</span>
+                </label>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  Pilih template cepat (1–5 variabel) atau susun sendiri menggunakan tombol sisipkan.
+                </p>
+              </div>
               <div className="flex flex-wrap items-center gap-1.5 text-xs">
-                <span className="text-slate-500 dark:text-slate-400">Sisipkan jawaban:</span>
+                <span className="text-slate-500 dark:text-slate-400">Sisipkan:</span>
                 {editingEvent.fields.map((f, fieldIdx) => (
                   <button
                     key={f.field_id}
                     type="button"
                     title={`${f.label || `Pertanyaan ${fieldIdx + 1}`} ({{${f.field_key}}})`}
-                    onClick={() =>
-                      setEditingEvent({
-                        ...editingEvent,
-                        rename_template: `${editingEvent.rename_template}${
-                          editingEvent.rename_template ? ' - ' : ''
-                        }{{${f.field_key}}}`,
-                      })
-                    }
+                    onClick={() => handleInsertTokenToTemplate(`{{${f.field_key}}}`)}
                     className="btn-liquid btn-liquid-subtle px-2.5 py-1 text-xs font-semibold text-sky-700 dark:text-sky-300 whitespace-nowrap"
                   >
                     + Pertanyaan {fieldIdx + 1}
                   </button>
                 ))}
+                <button
+                  type="button"
+                  title="Tambahkan pemisah strip (-)"
+                  onClick={() => handleAppendSeparatorToTemplate('-')}
+                  className="btn-liquid btn-liquid-subtle px-2 py-1 text-xs font-mono-tabular font-bold text-slate-700 dark:text-slate-200"
+                >
+                  -
+                </button>
+                <button
+                  type="button"
+                  title="Tambahkan pemisah garis tegak (|)"
+                  onClick={() => handleAppendSeparatorToTemplate('|')}
+                  className="btn-liquid btn-liquid-subtle px-2 py-1 text-xs font-mono-tabular font-bold text-slate-700 dark:text-slate-200"
+                >
+                  |
+                </button>
                 {editingEvent.rename_template && (
                   <button
                     type="button"
@@ -723,6 +936,83 @@ export const FormBuilderTab: React.FC<FormBuilderTabProps> = ({
                 )}
               </div>
             </div>
+
+            {/* Template Cepat 1 - 5 Variabel */}
+            <div className="space-y-2.5">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 mr-1">
+                  Template Cepat:
+                </span>
+                {[1, 2, 3, 4, 5].map((count) => {
+                  const isActiveTab = presetVarTab === count;
+                  const isAvailable = editingEvent.fields.length >= count;
+                  return (
+                    <button
+                      key={count}
+                      type="button"
+                      onClick={() => setPresetVarTab(count)}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-colors whitespace-nowrap border ${
+                        isActiveTab
+                          ? 'bg-sky-600 text-white border-sky-600 dark:bg-sky-500 dark:border-sky-500'
+                          : isAvailable
+                            ? 'bg-white/85 dark:bg-slate-900/60 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:border-sky-400'
+                            : 'bg-slate-100/70 dark:bg-slate-900/30 text-slate-400 dark:text-slate-500 border-slate-200/70 dark:border-slate-800 hover:text-slate-600 dark:hover:text-slate-300'
+                      }`}
+                    >
+                      {count} Variabel
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-2">
+                {formatPresetsForActiveTab.map((preset) => {
+                  const isSelected =
+                    preset.ready && editingEvent.rename_template.trim() === preset.template.trim();
+                  return (
+                    <button
+                      key={`${presetVarTab}-${preset.title}`}
+                      type="button"
+                      disabled={!preset.ready}
+                      onClick={() =>
+                        setEditingEvent({ ...editingEvent, rename_template: preset.template })
+                      }
+                      className={`p-2.5 rounded-xl border text-left transition-colors space-y-1 ${
+                        isSelected
+                          ? 'border-sky-600 dark:border-sky-400 bg-sky-50/90 dark:bg-sky-950/45'
+                          : preset.ready
+                            ? 'border-slate-200/90 dark:border-slate-700/80 bg-white/85 dark:bg-slate-900/60 hover:border-sky-400 dark:hover:border-sky-500'
+                            : 'border-dashed border-slate-200 dark:border-slate-800 bg-white/40 dark:bg-slate-900/30 opacity-75 cursor-not-allowed'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11px] font-bold text-slate-800 dark:text-slate-100">
+                          {preset.title}
+                        </span>
+                        {isSelected && (
+                          <span className="text-[10px] font-bold text-sky-700 dark:text-sky-300">
+                            Dipakai
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-[11px] font-mono-tabular text-slate-500 dark:text-slate-400 truncate">
+                        {preset.template}
+                      </p>
+                      <p className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
+                        Contoh: {preset.preview}
+                      </p>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {editingEvent.fields.length < presetVarTab && (
+                <p className="text-[11px] text-amber-700 dark:text-amber-300">
+                  Agenda ini baru memiliki {editingEvent.fields.length} pertanyaan. Tambahkan pertanyaan hingga minimal {presetVarTab} pertanyaan di bawah untuk langsung memakai template {presetVarTab} variabel.
+                </p>
+              )}
+            </div>
+
             <input
               type="text"
               required
@@ -735,19 +1025,43 @@ export const FormBuilderTab: React.FC<FormBuilderTabProps> = ({
               }
               className="glass-input w-full h-10 px-3.5 rounded-xl text-sm font-mono-tabular text-slate-900 dark:text-slate-100"
             />
+
             {liveExampleZoomName && (
-              <div className="p-3 rounded-xl bg-slate-50/90 dark:bg-slate-800/45 border border-slate-200/70 dark:border-slate-700/60 space-y-1 text-xs">
-                <p className="text-slate-600 dark:text-slate-300">
-                  Contoh nama di Zoom:{' '}
-                  <strong className="text-slate-900 dark:text-slate-100">
-                    {liveExampleZoomName}
-                  </strong>
-                </p>
-                {liveExampleZoomUrl && (
-                  <p className="text-[11px] font-mono-tabular text-slate-500 dark:text-slate-400 break-all">
-                    {liveExampleZoomUrl}
+              <div className="p-3 rounded-xl bg-white/85 dark:bg-slate-900/55 border border-slate-200/80 dark:border-slate-700/60 space-y-2 text-xs">
+                <div className="space-y-0.5">
+                  <p className="text-slate-600 dark:text-slate-300">
+                    Contoh nama di Zoom:{' '}
+                    <strong className="text-slate-900 dark:text-slate-100">
+                      {liveExampleZoomName}
+                    </strong>
                   </p>
+                  {liveExampleZoomUrl && (
+                    <p className="text-[11px] font-mono-tabular text-slate-500 dark:text-slate-400 break-all">
+                      {liveExampleZoomUrl}
+                    </p>
+                  )}
+                </div>
+
+                {branchPreviewScenarios.length > 0 && (
+                  <div className="pt-2 border-t border-slate-200/70 dark:border-slate-800 space-y-1">
+                    <p className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                      Simulasi otomatis jika ada pertanyaan lanjutan yang tertutup:
+                    </p>
+                    <div className="space-y-1">
+                      {branchPreviewScenarios.map((sc) => (
+                        <p key={sc.label} className="text-[11px] text-slate-600 dark:text-slate-300">
+                          • {sc.label}:{' '}
+                          <strong className="text-slate-900 dark:text-slate-100">{sc.result}</strong>
+                        </p>
+                      ))}
+                    </div>
+                  </div>
                 )}
+
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  Tanda pemisah (<span className="font-mono-tabular">-</span> atau{' '}
+                  <span className="font-mono-tabular">|</span>) otomatis merapikan diri bila suatu pilihan tidak memiliki pertanyaan lanjutan.
+                </p>
               </div>
             )}
           </div>

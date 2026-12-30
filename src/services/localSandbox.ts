@@ -14,6 +14,8 @@ import type {
 import { sanitizeWhatsAppInput, validateWhatsAppNumber } from '../utils/whatsapp';
 import {
   buildTelkomselZoomUrl,
+  getDependentOptionsForParent,
+  isFieldActiveForAnswers,
   parseOptionEntry,
   renderDisplayName,
 } from '../utils/zoomLink';
@@ -450,6 +452,18 @@ export const localSandbox = {
     const zoomValueAnswers: Record<string, string> = {};
 
     for (const field of event.fields) {
+      const isActive = isFieldActiveForAnswers(
+        field,
+        event.fields,
+        event.dependent_options,
+        payload.answers
+      );
+      if (!isActive) {
+        cleanAnswers[field.field_key] = '';
+        zoomValueAnswers[field.field_key] = '';
+        continue;
+      }
+
       let strVal = (payload.answers[field.field_key] || '').trim();
       if (field.auto_uppercase && field.field_type === 'text' && strVal) {
         strVal = strVal.toUpperCase();
@@ -461,7 +475,11 @@ export const localSandbox = {
       let zoomVal = strVal;
       if (strVal && field.parent_field_key) {
         const parentVal = (payload.answers[field.parent_field_key] || '').trim();
-        const allowedRaw = event.dependent_options?.[field.field_key]?.[parentVal] || [];
+        const allowedRaw = getDependentOptionsForParent(
+          event.dependent_options,
+          field.field_key,
+          parentVal
+        );
         if (allowedRaw.length > 0) {
           const parsedList = allowedRaw.map(parseOptionEntry);
           const matched = parsedList.find(

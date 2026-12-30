@@ -22,6 +22,8 @@ import { validateWhatsAppNumber } from '../utils/whatsapp';
 import {
   buildTelkomselZoomUrl,
   formatDateTimeID,
+  getDependentOptionsForParent,
+  isFieldActiveForAnswers,
   parseOptionEntry,
   renderDisplayName,
 } from '../utils/zoomLink';
@@ -85,12 +87,11 @@ export const PublicRegistrationView: React.FC<PublicRegistrationViewProps> = ({
       let rawList: string[] = [];
       if (field.parent_field_key) {
         const parentVal = (currentAnswers[field.parent_field_key] || '').trim();
-        if (!parentVal) return [];
-        const depByParent = activeEvent.dependent_options?.[field.field_key] || {};
-        const exactKey = Object.keys(depByParent).find(
-          (k) => k.toLowerCase() === parentVal.toLowerCase()
+        rawList = getDependentOptionsForParent(
+          activeEvent.dependent_options,
+          field.field_key,
+          parentVal
         );
-        rawList = exactKey ? depByParent[exactKey] || [] : [];
       } else {
         rawList = field.options || [];
       }
@@ -260,7 +261,7 @@ export const PublicRegistrationView: React.FC<PublicRegistrationViewProps> = ({
       const next: Record<string, string> = { ...prev, [field.field_key]: value };
 
       // Bersihkan seluruh pertanyaan turunan secara berantai (2, 3, 4 tingkat atau lebih)
-      // Contoh: mengganti Provinsi otomatis mengosongkan Kabupaten, Kecamatan, hingga Desa
+      // termasuk bila cabang baru tidak lagi memiliki pilihan lanjutan.
       let changed = true;
       let guard = 0;
       while (changed && guard < activeEvent.fields.length + 2) {
@@ -270,6 +271,17 @@ export const PublicRegistrationView: React.FC<PublicRegistrationViewProps> = ({
           if (!f.parent_field_key) return;
           const currentChild = next[f.field_key] || '';
           if (!currentChild) return;
+          const activeNow = isFieldActiveForAnswers(
+            f,
+            activeEvent.fields,
+            activeEvent.dependent_options,
+            next
+          );
+          if (!activeNow) {
+            next[f.field_key] = '';
+            changed = true;
+            return;
+          }
           const validOptions = getOptionsForField(f, next);
           const stillValid = validOptions.some((o) => o.value === currentChild);
           if (!stillValid) {
@@ -299,6 +311,18 @@ export const PublicRegistrationView: React.FC<PublicRegistrationViewProps> = ({
     const zoomValueAnswers: Record<string, string> = {};
 
     activeEvent.fields.forEach((field) => {
+      const isActive = isFieldActiveForAnswers(
+        field,
+        activeEvent.fields,
+        activeEvent.dependent_options,
+        answers
+      );
+      if (!isActive) {
+        cleanAnswers[field.field_key] = '';
+        zoomValueAnswers[field.field_key] = '';
+        return;
+      }
+
       let val = (answers[field.field_key] || '').trim();
       if (field.field_type === 'text' && field.auto_uppercase && val) {
         val = val.toUpperCase();
@@ -344,18 +368,18 @@ export const PublicRegistrationView: React.FC<PublicRegistrationViewProps> = ({
     }
 
     activeEvent.fields.forEach((field) => {
+      // Pertanyaan lanjutan yang sedang tersembunyi (induk belum dipilih atau tidak punya pilihan lanjutan)
+      // tidak boleh memblokir pendaftaran.
+      const isActive = isFieldActiveForAnswers(
+        field,
+        activeEvent.fields,
+        activeEvent.dependent_options,
+        answers
+      );
+      if (!isActive) return;
+
       const val = (answers[field.field_key] || '').trim();
       if (!field.required || val) return;
-
-      // Jika pertanyaan bertingkat dan induknya sudah dipilih namun memang tidak punya daftar pilihan
-      // (misalnya kategori tertentu tidak butuh sub-pilihan), jangan mengunci peserta.
-      if (field.parent_field_key) {
-        const parentVal = (answers[field.parent_field_key] || '').trim();
-        const opts = getOptionsForField(field, answers);
-        if (parentVal && opts.length === 0) {
-          return;
-        }
-      }
 
       nextErrors[field.field_key] = `${field.label} wajib diisi.`;
     });
@@ -504,11 +528,6 @@ export const PublicRegistrationView: React.FC<PublicRegistrationViewProps> = ({
           <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-50 leading-snug">
             {activeEvent.title}
           </h1>
-          {activeEvent.description && (
-            <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
-              {activeEvent.description}
-            </p>
-          )}
         </div>
 
         {/* Penunjuk Langkah Singkat */}
@@ -646,24 +665,19 @@ export const PublicRegistrationView: React.FC<PublicRegistrationViewProps> = ({
           {/* Pertanyaan Dinamis Agenda */}
           <div className="space-y-4">
             {activeEvent.fields.map((field) => {
+              // Jika pertanyaan mengikuti pertanyaan lain dan tidak memiliki pilihan lanjutan
+              // (atau induknya belum dipilih), tutup/sembunyikan sepenuhnya agar tidak membingungkan peserta.
+              const isActive = isFieldActiveForAnswers(
+                field,
+                activeEvent.fields,
+                activeEvent.dependent_options,
+                answers
+              );
+              if (!isActive) return null;
+
               const value = answers[field.field_key] || '';
               const error = fieldErrors[field.field_key] || null;
-              const parentField = field.parent_field_key
-                ? activeEvent.fields.find((f) => f.field_key === field.parent_field_key)
-                : null;
-              const parentValue = field.parent_field_key
-                ? (answers[field.parent_field_key] || '').trim()
-                : '';
-              const isWaitingParent = Boolean(field.parent_field_key && !parentValue);
               const options = getOptionsForField(field, answers);
-              const isEmptyBranch = Boolean(
-                field.parent_field_key && parentValue && options.length === 0
-              );
-              const branchHint = isWaitingParent
-                ? parentField
-                  ? `Pilih "${parentField.label}" terlebih dahulu.`
-                  : 'Pilih pertanyaan sebelumnya terlebih dahulu.'
-                : `Tidak ada pilihan lanjutan untuk "${parentValue}".`;
 
               if (field.field_type === 'autosearch') {
                 return (
@@ -675,9 +689,7 @@ export const PublicRegistrationView: React.FC<PublicRegistrationViewProps> = ({
                     options={options}
                     onChange={(val) => handleFieldChange(field, val)}
                     placeholder={field.placeholder || `Cari ${field.label.toLowerCase()}...`}
-                    required={field.required && !isEmptyBranch}
-                    disabled={isWaitingParent || isEmptyBranch}
-                    disabledHint={branchHint}
+                    required={field.required}
                     error={error}
                   />
                 );
@@ -688,39 +700,33 @@ export const PublicRegistrationView: React.FC<PublicRegistrationViewProps> = ({
                   <fieldset key={field.field_id} className="space-y-2">
                     <legend className="block text-sm font-semibold text-slate-800 dark:text-slate-100">
                       {field.label}
-                      {field.required && !isEmptyBranch && <span className="text-red-500 ml-1">*</span>}
+                      {field.required && <span className="text-red-500 ml-1">*</span>}
                     </legend>
-                    {isWaitingParent || isEmptyBranch ? (
-                      <p className="text-xs text-slate-500 dark:text-slate-400 py-1.5">
-                        {branchHint}
-                      </p>
-                    ) : (
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                        {options.map((opt, idx) => {
-                          const checked = value === opt.value;
-                          return (
-                            <label
-                              key={`${opt.value}-${idx}`}
-                              className={`flex items-center gap-2.5 min-h-[44px] px-3.5 py-2.5 rounded-xl border text-sm font-medium cursor-pointer transition-colors ${
-                                checked
-                                  ? 'border-sky-600 dark:border-sky-400 bg-sky-50/90 dark:bg-sky-950/50 text-sky-900 dark:text-sky-100'
-                                  : 'border-slate-200/90 dark:border-slate-700/80 bg-white/75 dark:bg-slate-900/50 text-slate-700 dark:text-slate-200 hover:border-slate-300 dark:hover:border-slate-600'
-                              }`}
-                            >
-                              <input
-                                type="radio"
-                                name={`fld-${field.field_key}`}
-                                value={opt.value}
-                                checked={checked}
-                                onChange={() => handleFieldChange(field, opt.value)}
-                                className="w-4 h-4 text-sky-600 border-slate-300 focus:ring-sky-500 shrink-0"
-                              />
-                              <span className="leading-snug">{opt.label}</span>
-                            </label>
-                          );
-                        })}
-                      </div>
-                    )}
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      {options.map((opt, idx) => {
+                        const checked = value === opt.value;
+                        return (
+                          <label
+                            key={`${opt.value}-${idx}`}
+                            className={`flex items-center gap-2.5 min-h-[44px] px-3.5 py-2.5 rounded-xl border text-sm font-medium cursor-pointer transition-colors ${
+                              checked
+                                ? 'border-sky-600 dark:border-sky-400 bg-sky-50/90 dark:bg-sky-950/50 text-sky-900 dark:text-sky-100'
+                                : 'border-slate-200/90 dark:border-slate-700/80 bg-white/75 dark:bg-slate-900/50 text-slate-700 dark:text-slate-200 hover:border-slate-300 dark:hover:border-slate-600'
+                            }`}
+                          >
+                            <input
+                              type="radio"
+                              name={`fld-${field.field_key}`}
+                              value={opt.value}
+                              checked={checked}
+                              onChange={() => handleFieldChange(field, opt.value)}
+                              className="w-4 h-4 text-sky-600 border-slate-300 focus:ring-sky-500 shrink-0"
+                            />
+                            <span className="leading-snug">{opt.label}</span>
+                          </label>
+                        );
+                      })}
+                    </div>
                     {error && (
                       <p className="text-xs font-medium text-red-600 dark:text-red-400">{error}</p>
                     )}
@@ -736,21 +742,18 @@ export const PublicRegistrationView: React.FC<PublicRegistrationViewProps> = ({
                       className="block text-sm font-semibold text-slate-800 dark:text-slate-100"
                     >
                       {field.label}
-                      {field.required && !isEmptyBranch && <span className="text-red-500 ml-1">*</span>}
+                      {field.required && <span className="text-red-500 ml-1">*</span>}
                     </label>
                     <select
                       id={`fld-${field.field_key}`}
-                      disabled={isWaitingParent || isEmptyBranch}
                       value={value}
                       onChange={(e) => handleFieldChange(field, e.target.value)}
-                      className={`glass-input w-full h-11 px-3.5 rounded-xl text-sm text-slate-900 dark:text-slate-100 disabled:opacity-60 ${
+                      className={`glass-input w-full h-11 px-3.5 rounded-xl text-sm text-slate-900 dark:text-slate-100 ${
                         error ? '!border-red-500 dark:!border-red-400' : ''
                       }`}
                     >
                       <option value="" className="bg-white dark:bg-slate-900">
-                        {isWaitingParent || isEmptyBranch
-                          ? branchHint
-                          : field.placeholder || `Pilih ${field.label}`}
+                        {field.placeholder || `Pilih ${field.label}`}
                       </option>
                       {options.map((opt, idx) => (
                         <option
