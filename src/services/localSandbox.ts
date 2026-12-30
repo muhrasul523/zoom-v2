@@ -18,7 +18,7 @@ import {
   renderDisplayName,
 } from '../utils/zoomLink';
 
-const STORAGE_KEY = 'ruangzoom_sandbox_db_v2';
+const STORAGE_KEY = 'ruangzoom_sandbox_db_v3';
 
 interface SandboxDatabase {
   events: ZoomEventSchema[];
@@ -37,10 +37,10 @@ function createInitialDatabase(): SandboxDatabase {
   const now = new Date().toISOString();
   return {
     settings: {
-      admin_access_code: 'ZOOMADMIN2026',
+      admin_access_code: '.',
       app_title: 'RuangZoom',
       organization_name: 'Sekretariat Nasional',
-      timezone: 'Asia/Jakarta',
+      timezone: 'Asia/Makassar',
     },
     events: [
       {
@@ -48,7 +48,7 @@ function createInitialDatabase(): SandboxDatabase {
         title: 'Rapat Koordinasi Nasional & Konsolidasi Wilayah',
         description:
           'Rapat koordinasi resmi pengurus DPP, DPW, dan DPD seluruh Indonesia. Masukkan nomor WhatsApp Anda terlebih dahulu agar data terisi otomatis.',
-        schedule_text: 'Kamis, 15 Januari 2026 · 09:00 – 12:00 WIB',
+        schedule_text: 'Kamis, 15 Januari 2026 · 09:00 – 12:00 WITA',
         zoom_base_url: 'https://telkomsel.zoom.us/j/93256699072',
         zoom_pwd: 'HQxlO6ku9T4vWgLpo8vMQrJH08UYLo.1',
         rename_template: '{{wilayah_daerah}} - {{nama}}',
@@ -763,9 +763,6 @@ export const localSandbox = {
       db.settings.organization_name = settings.organization_name.trim();
     }
     if (settings.admin_access_code?.trim()) {
-      if (settings.admin_access_code.trim().length < 4) {
-        throw new Error('Kode masuk admin minimal 4 huruf atau angka.');
-      }
       db.settings.admin_access_code = settings.admin_access_code.trim();
     }
     saveDb(db);

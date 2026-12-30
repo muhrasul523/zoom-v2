@@ -151,21 +151,6 @@ export default function App() {
     }
   }, [adminCode, viewMode, loadAdminBootstrap]);
 
-  const handleSelectEvent = (eventId: string) => {
-    setSelectedEventId(eventId);
-    try {
-      const url = new URL(window.location.href);
-      if (eventId) {
-        url.searchParams.set('event', eventId);
-      } else {
-        url.searchParams.delete('event');
-      }
-      window.history.replaceState({}, '', url.toString());
-    } catch {
-      // abaikan
-    }
-  };
-
   const handleLogoClick = () => {
     if (adminCode) {
       setViewMode((prev) => (prev === 'admin' ? 'public' : 'admin'));
@@ -261,7 +246,11 @@ export default function App() {
       </header>
 
       {/* Konten Utama */}
-      <main className="flex-1">
+      <main
+        className={
+          isAdminView ? 'flex-1' : 'flex-1 flex flex-col justify-center'
+        }
+      >
         {isAdminView && adminCode ? (
           <AdminDashboard
             adminCode={adminCode}
@@ -284,7 +273,6 @@ export default function App() {
             events={events}
             loadingEvents={loadingEvents}
             selectedEventId={selectedEventId}
-            onSelectEvent={handleSelectEvent}
             orgName={publicSettings.organization_name}
             warningMessage={publicWarning}
           />

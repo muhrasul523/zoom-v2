@@ -132,7 +132,7 @@ function setupDatabase() {
     var defaultSettings = [
       {
         setting_key: 'admin_access_code',
-        setting_value: 'ZOOMADMIN2026',
+        setting_value: '.',
         description: 'Kode masuk rahasia untuk halaman pengelola',
         updated_at: now,
       },
@@ -150,8 +150,8 @@ function setupDatabase() {
       },
       {
         setting_key: 'timezone',
-        setting_value: 'Asia/Jakarta',
-        description: 'Zona waktu pencatatan',
+        setting_value: 'Asia/Makassar',
+        description: 'Zona waktu pencatatan (WITA - Makassar)',
         updated_at: now,
       },
     ];
@@ -168,7 +168,7 @@ function setupDatabase() {
         title: 'Rapat Koordinasi Nasional & Konsolidasi Wilayah',
         description:
           'Rapat koordinasi resmi pengurus DPP, DPW, dan DPD seluruh Indonesia.',
-        schedule_text: 'Kamis, 15 Januari 2026 · 09:00 – 12:00 WIB',
+        schedule_text: 'Kamis, 15 Januari 2026 · 09:00 – 12:00 WITA',
         zoom_base_url: 'https://telkomsel.zoom.us/j/93256699072',
         zoom_pwd: 'HQxlO6ku9T4vWgLpo8vMQrJH08UYLo.1',
         rename_template: '{{wilayah_daerah}} - {{nama}}',
@@ -181,7 +181,7 @@ function setupDatabase() {
         title: 'Pertemuan Koordinasi & Evaluasi Program',
         description:
           'Sesi pemaparan pembaruan operasional dan tanya jawab lintas bidang.',
-        schedule_text: 'Selasa, 20 Januari 2026 · 14:00 – 16:00 WIB',
+        schedule_text: 'Selasa, 20 Januari 2026 · 14:00 – 16:00 WITA',
         zoom_base_url: 'https://telkomsel.zoom.us/j/91288345001',
         zoom_pwd: 'Dig2026Meet',
         rename_template: '{{instansi}} - {{nama}} ({{jabatan}})',
@@ -907,7 +907,7 @@ function handleAdminBootstrap_() {
     settings: {
       app_title: settings.app_title || 'RuangZoom',
       organization_name: settings.organization_name || 'Sekretariat Nasional',
-      timezone: settings.timezone || 'Asia/Jakarta',
+      timezone: settings.timezone || 'Asia/Makassar',
     },
   };
 }
@@ -953,8 +953,7 @@ function handleSaveEvent_(payload) {
   var now = getNowIso_();
   var eventId = String(ev.event_id || '').trim();
   if (!eventId) {
-    eventId = 'EVT-' + Utilities.formatDate(new Date(), 'Asia/Jakarta', 'yyyyMMdd') + '-' +
-      Math.floor(1000 + Math.random() * 9000);
+    eventId = 'EVT-' + Utilities.formatDate(new Date(), 'Asia/Makassar', 'yyyyMMdd') + '-0001';
   } else {
     eventId = eventId.replace(/[^A-Za-z0-9_-]/g, '').toUpperCase();
     if (!eventId) throw new Error('Kode agenda hanya boleh huruf, angka, garis bawah, atau tanda hubung.');
@@ -1308,8 +1307,8 @@ function handleUpdateSettings_(newSettings) {
     if (newSettings[key] === undefined || newSettings[key] === null) return;
     var val = String(newSettings[key]).trim();
     if (!val) return;
-    if (key === 'admin_access_code' && val.length < 4) {
-      throw new Error('Kode masuk admin baru minimal 4 karakter.');
+    if (key === 'admin_access_code' && val.length < 1) {
+      throw new Error('Kode masuk admin tidak boleh kosong.');
     }
 
     var match = null;
@@ -1353,7 +1352,7 @@ function handleUpdateSettings_(newSettings) {
     settings: {
       app_title: updatedMap.app_title || 'RuangZoom',
       organization_name: updatedMap.organization_name || 'Sekretariat Nasional',
-      timezone: updatedMap.timezone || 'Asia/Jakarta',
+      timezone: updatedMap.timezone || 'Asia/Makassar',
     },
   };
 }
@@ -1760,7 +1759,7 @@ function safeJsonParse_(str, fallback) {
 }
 
 function getNowIso_() {
-  return Utilities.formatDate(new Date(), 'Asia/Jakarta', "yyyy-MM-dd'T'HH:mm:ssXXX");
+  return Utilities.formatDate(new Date(), 'Asia/Makassar', "yyyy-MM-dd'T'HH:mm:ssXXX");
 }
 
 function generateId_(prefix) {

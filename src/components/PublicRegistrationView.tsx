@@ -33,7 +33,6 @@ interface PublicRegistrationViewProps {
   events: ZoomEventSchema[];
   loadingEvents: boolean;
   selectedEventId: string;
-  onSelectEvent: (eventId: string) => void;
   orgName: string;
   warningMessage?: string | null;
 }
@@ -44,7 +43,6 @@ export const PublicRegistrationView: React.FC<PublicRegistrationViewProps> = ({
   events,
   loadingEvents,
   selectedEventId,
-  onSelectEvent,
   orgName,
   warningMessage,
 }) => {
@@ -483,15 +481,15 @@ export const PublicRegistrationView: React.FC<PublicRegistrationViewProps> = ({
   const stepIndex = step === 'wa' ? 1 : step === 'form' ? 2 : 3;
 
   return (
-    <div className="max-w-[460px] mx-auto px-4 py-6 sm:py-9 space-y-5">
+    <div className="w-full max-w-[460px] mx-auto px-4 py-6 sm:py-8 space-y-5">
       {warningMessage && (
         <div className="p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900/60 text-xs font-medium text-amber-800 dark:text-amber-300">
           {warningMessage}
         </div>
       )}
 
-      {/* Ringkasan Agenda (Rata Tengah Mobile) */}
-      <section className="space-y-3.5 text-center">
+      {/* Ringkasan Agenda (Rata Tengah Mobile & Desktop) */}
+      <section className="space-y-3 text-center">
         <div className="space-y-1.5">
           <div className="flex flex-wrap items-center justify-center gap-x-2 gap-y-1 text-xs font-medium text-slate-500 dark:text-slate-400">
             {orgName && <span>{orgName}</span>}
@@ -512,29 +510,6 @@ export const PublicRegistrationView: React.FC<PublicRegistrationViewProps> = ({
             </p>
           )}
         </div>
-
-        {events.length > 1 && (
-          <div className="space-y-1.5 text-left pt-1">
-            <label
-              htmlFor="event-selector"
-              className="block text-xs font-semibold text-slate-600 dark:text-slate-300"
-            >
-              Pilih Agenda Pertemuan:
-            </label>
-            <select
-              id="event-selector"
-              value={activeEvent.event_id}
-              onChange={(e) => onSelectEvent(e.target.value)}
-              className="glass-input h-10 px-3.5 rounded-xl text-sm font-medium text-slate-900 dark:text-slate-100 w-full"
-            >
-              {events.map((ev) => (
-                <option key={ev.event_id} value={ev.event_id} className="bg-white dark:bg-slate-900">
-                  {ev.title}
-                </option>
-              ))}
-            </select>
-          </div>
-        )}
 
         {/* Penunjuk Langkah Singkat */}
         <ol className="flex items-center justify-center gap-2 text-xs font-semibold pt-1">
@@ -884,32 +859,7 @@ export const PublicRegistrationView: React.FC<PublicRegistrationViewProps> = ({
           </div>
 
           <div className="space-y-4">
-            <div className="p-4 rounded-xl bg-slate-100/80 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700/70 space-y-2.5 text-center">
-              <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
-                Nama Tampilan Zoom Anda
-              </p>
-              <p className="text-base font-bold text-slate-900 dark:text-slate-100 break-words">
-                {submitResult.display_name}
-              </p>
-              <button
-                type="button"
-                onClick={() => void handleCopy(submitResult.display_name, 'name')}
-                className="btn-liquid btn-liquid-subtle inline-flex items-center justify-center gap-2 px-3.5 py-2 text-xs font-semibold whitespace-nowrap"
-              >
-                {copiedKey === 'name' ? (
-                  <>
-                    <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
-                    <span>Nama Disalin</span>
-                  </>
-                ) : (
-                  <>
-                    <Copy className="w-3.5 h-3.5 shrink-0" />
-                    <span>Salin Nama</span>
-                  </>
-                )}
-              </button>
-            </div>
-
+            {/* Tombol Buka Zoom & Salin Tautan tepat di bawah status berhasil */}
             <div className="space-y-2.5">
               <a
                 href={submitResult.zoom_url}
@@ -936,6 +886,33 @@ export const PublicRegistrationView: React.FC<PublicRegistrationViewProps> = ({
                   <>
                     <Copy className="w-4 h-4 shrink-0" />
                     <span>Salin Tautan Zoom</span>
+                  </>
+                )}
+              </button>
+            </div>
+
+            {/* Nama Tampilan Zoom diletakkan di bawah tombol salin tautan */}
+            <div className="p-4 rounded-xl bg-slate-100/80 dark:bg-slate-800/60 border border-slate-200/80 dark:border-slate-700/70 space-y-2.5 text-center">
+              <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                Nama Tampilan Zoom Anda
+              </p>
+              <p className="text-base font-bold text-slate-900 dark:text-slate-100 break-words">
+                {submitResult.display_name}
+              </p>
+              <button
+                type="button"
+                onClick={() => void handleCopy(submitResult.display_name, 'name')}
+                className="btn-liquid btn-liquid-subtle inline-flex items-center justify-center gap-2 px-3.5 py-2 text-xs font-semibold whitespace-nowrap"
+              >
+                {copiedKey === 'name' ? (
+                  <>
+                    <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                    <span>Nama Disalin</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy className="w-3.5 h-3.5 shrink-0" />
+                    <span>Salin Nama</span>
                   </>
                 )}
               </button>

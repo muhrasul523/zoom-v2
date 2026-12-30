@@ -1,5 +1,5 @@
 import React from 'react';
-import { CheckCircle2, Link2, Save, Shield } from 'lucide-react';
+import { Check, CheckCircle2, Code2, Copy, Eye, EyeOff, Link2, Save, Shield } from 'lucide-react';
 import type { AppPublicSettings } from '../../types/zoom';
 import {
   getGasWebAppUrl,
@@ -9,6 +9,7 @@ import {
   zoomApi,
 } from '../../services/zoomApi';
 import { DotsWaveLoader, SignalSyncLoader } from '../ui/LoadingEffects';
+import codeGsSource from '../../../Code.gs?raw';
 
 interface SettingsTabProps {
   adminCode: string;
@@ -40,6 +41,11 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
     type: 'success' | 'error';
     text: string;
   } | null>(null);
+
+  const [copiedCode, setCopiedCode] = React.useState(false);
+  const [showCodePreview, setShowCodePreview] = React.useState(false);
+
+  const codeLineCount = React.useMemo(() => codeGsSource.split('\n').length, []);
 
   React.useEffect(() => {
     setAppTitle(publicSettings.app_title);
@@ -113,8 +119,27 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
     }
   };
 
+  const handleCopyBackendCode = async () => {
+    try {
+      await navigator.clipboard.writeText(codeGsSource);
+      setCopiedCode(true);
+      window.setTimeout(() => setCopiedCode(false), 2400);
+    } catch {
+      const textarea = document.createElement('textarea');
+      textarea.value = codeGsSource;
+      textarea.style.position = 'fixed';
+      textarea.style.opacity = '0';
+      document.body.appendChild(textarea);
+      textarea.select();
+      document.execCommand('copy');
+      document.body.removeChild(textarea);
+      setCopiedCode(true);
+      window.setTimeout(() => setCopiedCode(false), 2400);
+    }
+  };
+
   return (
-    <div className="space-y-8 max-w-3xl">
+    <div className="space-y-8 max-w-4xl">
       {/* Bagian 1: Identitas Halaman & Kode Masuk */}
       <form onSubmit={handleSaveGeneral} className="space-y-4">
         <div className="space-y-1">
@@ -123,7 +148,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
             <span>Identitas Halaman &amp; Kode Masuk Admin</span>
           </h2>
           <p className="text-xs text-slate-500 dark:text-slate-400">
-            Atur nama portal, nama panitia atau lembaga, dan kode masuk pengelola.
+            Atur nama portal, nama panitia atau lembaga, dan kode masuk pengelola. Pencatatan waktu menggunakan Waktu Makassar (WITA).
           </p>
         </div>
 
@@ -161,7 +186,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
               type="password"
               value={newAdminCode}
               onChange={(e) => setNewAdminCode(e.target.value)}
-              placeholder="Minimal 4 huruf atau angka..."
+              placeholder="Masukkan kode baru (bawaan: . )"
               className="glass-input w-full h-10 px-3.5 rounded-xl text-sm font-mono-tabular text-slate-900 dark:text-slate-100"
             />
           </div>
@@ -252,6 +277,71 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
           </button>
         </div>
       </form>
+
+      {/* Bagian 3: Salin Kode Layanan (Code.gs) Sekali Klik */}
+      <section className="pt-6 border-t border-slate-200 dark:border-slate-800 space-y-4">
+        <div className="space-y-1">
+          <h2 className="text-base font-bold text-slate-900 dark:text-slate-100 inline-flex items-center gap-2">
+            <Code2 className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0" />
+            <span>Kode Skrip Penyimpanan (Code.gs)</span>
+          </h2>
+          <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+            Klik tombol di bawah untuk langsung menyalin seluruh isi <strong>Code.gs</strong> terbaru ({codeLineCount} baris, zona waktu Makassar / WITA, sandi bawaan titik <span className="font-mono-tabular font-bold">.</span>) lalu tempel langsung ke editor skrip Anda.
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2.5">
+          <button
+            type="button"
+            onClick={() => void handleCopyBackendCode()}
+            className={`btn-liquid inline-flex items-center gap-2 px-5 py-2.5 text-xs font-semibold whitespace-nowrap ${
+              copiedCode ? 'btn-liquid-emerald' : 'btn-liquid-primary'
+            }`}
+          >
+            {copiedCode ? (
+              <>
+                <Check className="w-4 h-4 shrink-0" />
+                <span>Seluruh Code.gs Berhasil Disalin!</span>
+              </>
+            ) : (
+              <>
+                <Copy className="w-4 h-4 shrink-0" />
+                <span>Salin Semua Code.gs (1x Klik)</span>
+              </>
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setShowCodePreview((v) => !v)}
+            className="btn-liquid btn-liquid-subtle inline-flex items-center gap-2 px-4 py-2.5 text-xs font-semibold whitespace-nowrap"
+          >
+            {showCodePreview ? (
+              <>
+                <EyeOff className="w-3.5 h-3.5 shrink-0" />
+                <span>Sembunyikan Isi Kode</span>
+              </>
+            ) : (
+              <>
+                <Eye className="w-3.5 h-3.5 shrink-0" />
+                <span>Lihat Isi Kode</span>
+              </>
+            )}
+          </button>
+        </div>
+
+        {showCodePreview && (
+          <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-950 text-slate-100 overflow-hidden">
+            <div className="flex items-center justify-between px-4 py-2.5 bg-slate-900 border-b border-slate-800 text-xs text-slate-300">
+              <span className="font-mono-tabular font-semibold">Code.gs</span>
+              <span className="font-mono-tabular text-slate-400">{codeLineCount} baris</span>
+            </div>
+            <pre className="p-4 text-[11px] font-mono-tabular leading-relaxed overflow-auto max-h-96 whitespace-pre">
+              {codeGsSource}
+            </pre>
+          </div>
+        )}
+      </section>
     </div>
   );
 };

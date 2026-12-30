@@ -153,19 +153,21 @@ export function buildTelkomselZoomUrl(
 }
 
 /**
- * Mengubah waktu ke format tampilan lokal Indonesia yang rapi.
+ * Mengubah waktu ke format tampilan Waktu Makassar (WITA) yang rapi.
  */
 export function formatDateTimeID(isoString: string): string {
   if (!isoString) return '—';
   const date = new Date(isoString);
   if (Number.isNaN(date.getTime())) return isoString;
-  return new Intl.DateTimeFormat('id-ID', {
+  const formatted = new Intl.DateTimeFormat('id-ID', {
+    timeZone: 'Asia/Makassar',
     day: '2-digit',
     month: 'short',
     year: 'numeric',
     hour: '2-digit',
     minute: '2-digit',
   }).format(date);
+  return `${formatted} WITA`;
 }
 
 /**
